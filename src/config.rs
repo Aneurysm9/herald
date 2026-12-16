@@ -422,6 +422,18 @@ pub(crate) enum ConfigError {
          which is not defined in providers.dynamic.clients"
     )]
     TsigClientUnknown { key_name: String, client: String },
+
+    #[error("{owner}: view '{view}' must not be empty or have leading or trailing whitespace")]
+    InvalidViewName { owner: String, view: String },
+
+    #[error("static record '{record}' is in view '{view}', which is not declared by any backend")]
+    StaticViewUndeclared { record: String, view: String },
+}
+
+/// Whether `view` is acceptable as a view name: non-empty, with no leading
+/// or trailing whitespace. Names are otherwise compared verbatim.
+fn view_name_is_valid(view: &str) -> bool {
+    !view.is_empty() && view.trim() == view
 }
 
 /// A collection of configuration validation errors, reported together at
@@ -488,7 +500,9 @@ impl Config {
     pub(crate) fn validate(&self) -> Result<(), ConfigErrors> {
         let mut errors = ConfigErrors::default();
         let backend_zones = self.backends.validate(&mut errors);
-        self.providers.validate(&backend_zones, &mut errors);
+        let declared_views = self.backends.validate_views(&mut errors);
+        self.providers
+            .validate(&backend_zones, &declared_views, &mut errors);
         if let Some(ref dns) = self.dns_server {
             dns.validate(&self.providers, &mut errors);
         }
@@ -633,6 +647,80 @@ impl BackendsConfig {
 
         default_zones
     }
+
+    /// Every backend as (description, explicit view), across all kinds. The
+    /// description is the backend's name, or `kind[index]` if it has none.
+    fn described_views(&self) -> Vec<(String, Option<&str>)> {
+        let describe = |name: &Option<String>, kind: &str, i: usize| {
+            name.clone().unwrap_or_else(|| format!("{kind}[{i}]"))
+        };
+        let cloudflare = self
+            .cloudflare
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (describe(&b.name, "cloudflare", i), b.view.as_deref()));
+        let technitium = self
+            .technitium
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (describe(&b.name, "technitium", i), b.view.as_deref()));
+        let rfc2136 = self
+            .rfc2136
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (describe(&b.name, "rfc2136", i), b.view.as_deref()));
+        cloudflare.chain(technitium).chain(rfc2136).collect()
+    }
+
+    /// Validate every backend's view name and return the set of views the
+    /// backends declare (an absent `view` declares the default view).
+    ///
+    /// A malformed view name is reported and left out of the returned set.
+    fn validate_views(&self, errors: &mut ConfigErrors) -> std::collections::HashSet<String> {
+        let mut declared = std::collections::HashSet::new();
+        for (desc, view) in self.described_views() {
+            let view = view.unwrap_or(crate::zone_util::DEFAULT_VIEW);
+            if view_name_is_valid(view) {
+                declared.insert(view.to_string());
+            } else {
+                errors.push(ConfigError::InvalidViewName {
+                    owner: format!("backend {desc}"),
+                    view: view.to_string(),
+                });
+            }
+        }
+        declared
+    }
+}
+
+impl StaticProviderConfig {
+    /// Validate each record's view: it must be well-formed and declared by
+    /// some backend. An absent `view` is the default view, which counts as
+    /// declared only if some backend is in it.
+    fn validate(
+        &self,
+        declared_views: &std::collections::HashSet<String>,
+        errors: &mut ConfigErrors,
+    ) {
+        for record in &self.records {
+            let desc = format!("{} {}", record.name, record.r#type);
+            let view = record
+                .view
+                .as_deref()
+                .unwrap_or(crate::zone_util::DEFAULT_VIEW);
+            if !view_name_is_valid(view) {
+                errors.push(ConfigError::InvalidViewName {
+                    owner: format!("static record '{desc}'"),
+                    view: view.to_string(),
+                });
+            } else if !declared_views.contains(view) {
+                errors.push(ConfigError::StaticViewUndeclared {
+                    record: desc,
+                    view: view.to_string(),
+                });
+            }
+        }
+    }
 }
 
 impl DynamicProviderConfig {
@@ -657,12 +745,17 @@ impl DynamicProviderConfig {
 }
 
 impl ProvidersConfig {
-    /// Validate providers against the set of known backend zones.
+    /// Validate providers against the set of known default-view backend
+    /// zones and the set of views the backends declare.
     fn validate(
         &self,
         backend_zones: &std::collections::HashSet<String>,
+        declared_views: &std::collections::HashSet<String>,
         errors: &mut ConfigErrors,
     ) {
+        if let Some(ref r#static) = self.r#static {
+            r#static.validate(declared_views, errors);
+        }
         if let Some(ref dynamic) = self.dynamic {
             dynamic.validate(backend_zones, errors);
         }
@@ -1135,6 +1228,104 @@ backends:
         );
     }
 
+    /// `TWO_VIEWS` plus one static record; `extra` is appended to the record
+    /// as further YAML lines (e.g. its `view`).
+    fn two_views_with_static_record(extra: &str) -> Config {
+        parse_yaml_owned(&format!(
+            "{TWO_VIEWS}providers:\n  static:\n    records:\n      - name: www.example.com\n        type: A\n        value: 192.0.2.1\n{extra}"
+        ))
+    }
+
+    #[test]
+    fn test_empty_view_is_rejected() {
+        let yaml = TWO_VIEWS.replace("view: internal", "view: ''");
+        let err = parse_yaml_owned(&yaml).validate().unwrap_err().to_string();
+        assert!(err.contains("technitium[0]"), "got: {err}");
+        assert!(err.contains("view ''"), "got: {err}");
+
+        let err = two_views_with_static_record("        view: ''\n")
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("www.example.com"), "got: {err}");
+        assert!(err.contains("view ''"), "got: {err}");
+    }
+
+    #[test]
+    fn test_padded_view_is_rejected() {
+        let yaml = TWO_VIEWS.replace("view: internal", "view: ' internal'");
+        let err = parse_yaml_owned(&yaml).validate().unwrap_err().to_string();
+        assert!(err.contains("technitium[0]"), "got: {err}");
+        assert!(err.contains("view ' internal'"), "got: {err}");
+
+        let errors = two_views_with_static_record("        view: 'internal '\n")
+            .validate()
+            .unwrap_err();
+        let err = errors.to_string();
+        assert!(err.contains("www.example.com"), "got: {err}");
+        assert!(err.contains("view 'internal '"), "got: {err}");
+        assert_eq!(
+            errors.len(),
+            1,
+            "a malformed view must not also be reported as undeclared: {err}"
+        );
+    }
+
+    #[test]
+    fn test_static_record_with_undeclared_view_is_rejected() {
+        let err = two_views_with_static_record("        view: dmz\n")
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("www.example.com"), "got: {err}");
+        assert!(err.contains("view 'dmz'"), "got: {err}");
+        assert!(err.contains("not declared by any backend"), "got: {err}");
+    }
+
+    #[test]
+    fn test_static_record_with_declared_non_default_view_is_accepted() {
+        let config = two_views_with_static_record("        view: internal\n");
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_explicit_default_view_behaves_like_absent() {
+        // A default-view backend exists: both spellings are accepted.
+        assert!(two_views_with_static_record("").validate().is_ok());
+        assert!(
+            two_views_with_static_record("        view: default\n")
+                .validate()
+                .is_ok()
+        );
+
+        // An explicit `view: default` on a backend declares the default view
+        // exactly as an absent one does: the zone now collides with cloudflare's.
+        let yaml = TWO_VIEWS.replace("view: internal", "view: default");
+        let err = parse_yaml_owned(&yaml).validate().unwrap_err().to_string();
+        assert!(err.contains("in view 'default'"), "got: {err}");
+
+        // No backend is in the default view: both spellings are rejected with
+        // the same error.
+        let no_default = |extra: &str| {
+            let yaml = format!(
+                "{TWO_VIEWS}providers:\n  static:\n    records:\n      - name: www.example.com\n        type: A\n        value: 192.0.2.1\n{extra}"
+            )
+            .replace(
+                "    - zones: [example.com]\n      token_file: /dev/null\n",
+                "    - zones: [example.com]\n      view: public\n      token_file: /dev/null\n",
+            );
+            parse_yaml_owned(&yaml).validate().unwrap_err().to_string()
+        };
+        let absent = no_default("");
+        let explicit = no_default("        view: default\n");
+        assert!(absent.contains("view 'default'"), "got: {absent}");
+        assert!(
+            absent.contains("not declared by any backend"),
+            "got: {absent}"
+        );
+        assert_eq!(absent, explicit);
+    }
+
     #[test]
     fn test_validate_dynamic_reports_all_unknown_zones_per_client() {
         // A single dynamic client references three zones, none of which
@@ -1456,6 +1647,14 @@ backends:
             ConfigError::TsigClientUnknown {
                 key_name: "k".to_string(),
                 client: "c".to_string(),
+            },
+            ConfigError::InvalidViewName {
+                owner: "backend cloudflare[0]".to_string(),
+                view: " v".to_string(),
+            },
+            ConfigError::StaticViewUndeclared {
+                record: "www.example.com A".to_string(),
+                view: "internal".to_string(),
             },
         ];
         for case in cases {
