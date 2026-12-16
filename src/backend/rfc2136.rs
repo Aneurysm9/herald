@@ -82,6 +82,7 @@ struct StoredRecord {
 /// and tracks managed records in `SQLite`.
 pub(crate) struct Rfc2136Backend {
     name: String,
+    view: String,
     zones: Vec<String>,
     primary_nameserver: SocketAddr,
     tsig_signer: Option<TSigner>,
@@ -106,6 +107,11 @@ impl Rfc2136Backend {
             .name
             .clone()
             .unwrap_or_else(|| format!("rfc2136-{index}"));
+
+        let view = config
+            .view
+            .clone()
+            .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
 
         let addr_str = if config.primary_nameserver.contains(':') {
             config.primary_nameserver.clone()
@@ -153,6 +159,7 @@ impl Rfc2136Backend {
 
         Ok(Self {
             name,
+            view,
             zones: config.zones.clone(),
             primary_nameserver,
             tsig_signer,
@@ -675,6 +682,10 @@ impl Named for Rfc2136Backend {
 }
 
 impl Backend for Rfc2136Backend {
+    fn view(&self) -> &str {
+        &self.view
+    }
+
     fn zones(&self) -> Vec<String> {
         self.zones.clone()
     }

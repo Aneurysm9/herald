@@ -114,7 +114,6 @@ pub(crate) struct CloudflareConfig {
 
     /// View this belongs to. Absent means "default".
     #[serde(default)]
-    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
     pub view: Option<String>,
 
     /// List of Cloudflare zone names to manage (e.g., `["example.com", "example.org"]`)
@@ -136,7 +135,6 @@ pub(crate) struct TechnitiumConfig {
 
     /// View this belongs to. Absent means "default".
     #[serde(default)]
-    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
     pub view: Option<String>,
 
     /// List of Technitium zone names to manage (e.g., `["internal.example.org", "home.local"]`)
@@ -165,7 +163,6 @@ pub(crate) struct Rfc2136BackendConfig {
 
     /// View this belongs to. Absent means "default".
     #[serde(default)]
-    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
     pub view: Option<String>,
 
     /// List of zone names this backend manages (e.g., `["internal.example.com"]`)
@@ -401,9 +398,10 @@ pub(crate) enum ConfigError {
     #[error("backend {desc}: tsig_key_file and tsig_key_name must both be set or both omitted")]
     Rfc2136TsigPartial { desc: String },
 
-    #[error("zone '{zone}' appears in both {first} and {second}")]
+    #[error("zone '{zone}' appears in both {first} and {second} in view '{view}'")]
     DuplicateZone {
         zone: String,
+        view: String,
         first: String,
         second: String,
     },
@@ -542,32 +540,45 @@ impl Rfc2136BackendConfig {
 }
 
 impl BackendsConfig {
-    /// Validate all backends and return the set of all configured zone names.
+    /// Validate all backends and return the set of zone names configured in
+    /// the default view.
     ///
     /// Pushes errors into `errors` for any per-backend issues (empty zones,
-    /// rfc2136 tsig partial) and any cross-backend duplicates. Always returns
-    /// the partial set of zones successfully declared so that downstream
+    /// rfc2136 tsig partial) and any duplicate zone within one view; the same
+    /// zone may appear once per view. Always returns the partial set of
+    /// default-view zones successfully declared so that downstream
     /// provider validation can run against it without phantom "zone not
     /// configured" cascades caused by an unrelated upstream failure.
     fn validate(&self, errors: &mut ConfigErrors) -> std::collections::HashSet<String> {
-        let mut seen: HashMap<String, String> = HashMap::new(); // zone → first backend desc
-        let mut all_zones: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // (view, zone) → first backend desc. The same zone may appear once per view.
+        let mut seen: HashMap<(String, String), String> = HashMap::new();
+        // Zones of default-view backends only: dynamic clients publish in the
+        // default view, so only these may satisfy `allowed_zones`.
+        let mut default_zones: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for (i, cf) in self.cloudflare.iter().enumerate() {
             let desc = cf
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("cloudflare[{i}]"));
+            let view = cf
+                .view
+                .clone()
+                .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
             for zone in cf.validate(i, errors) {
-                if let Some(first) = seen.get(&zone) {
+                let key = (view.clone(), zone.clone());
+                if let Some(first) = seen.get(&key) {
                     errors.push(ConfigError::DuplicateZone {
                         zone: zone.clone(),
+                        view: view.clone(),
                         first: first.clone(),
                         second: desc.clone(),
                     });
                 } else {
-                    seen.insert(zone.clone(), desc.clone());
-                    all_zones.insert(zone);
+                    seen.insert(key, desc.clone());
+                    if view == crate::zone_util::DEFAULT_VIEW {
+                        default_zones.insert(zone);
+                    }
                 }
             }
         }
@@ -576,41 +587,58 @@ impl BackendsConfig {
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("technitium[{i}]"));
+            let view = tech
+                .view
+                .clone()
+                .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
             for zone in tech.validate(i, errors) {
-                if let Some(first) = seen.get(&zone) {
+                let key = (view.clone(), zone.clone());
+                if let Some(first) = seen.get(&key) {
                     errors.push(ConfigError::DuplicateZone {
                         zone: zone.clone(),
+                        view: view.clone(),
                         first: first.clone(),
                         second: desc.clone(),
                     });
                 } else {
-                    seen.insert(zone.clone(), desc.clone());
-                    all_zones.insert(zone);
+                    seen.insert(key, desc.clone());
+                    if view == crate::zone_util::DEFAULT_VIEW {
+                        default_zones.insert(zone);
+                    }
                 }
             }
         }
         for (i, rfc) in self.rfc2136.iter().enumerate() {
             let desc = rfc.name.clone().unwrap_or_else(|| format!("rfc2136[{i}]"));
+            let view = rfc
+                .view
+                .clone()
+                .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
             for zone in rfc.validate(i, errors) {
-                if let Some(first) = seen.get(&zone) {
+                let key = (view.clone(), zone.clone());
+                if let Some(first) = seen.get(&key) {
                     errors.push(ConfigError::DuplicateZone {
                         zone: zone.clone(),
+                        view: view.clone(),
                         first: first.clone(),
                         second: desc.clone(),
                     });
                 } else {
-                    seen.insert(zone.clone(), desc.clone());
-                    all_zones.insert(zone);
+                    seen.insert(key, desc.clone());
+                    if view == crate::zone_util::DEFAULT_VIEW {
+                        default_zones.insert(zone);
+                    }
                 }
             }
         }
 
-        all_zones
+        default_zones
     }
 }
 
 impl DynamicProviderConfig {
-    /// Validate that all client `allowed_zones` reference zones in some backend.
+    /// Validate that all client `allowed_zones` reference zones in some
+    /// default-view backend (dynamic clients always publish in the default view).
     fn validate(
         &self,
         backend_zones: &std::collections::HashSet<String>,
@@ -1055,6 +1083,59 @@ mod tests {
         );
     }
 
+    // ── View tests ────────────────────────────────────────────────────────────
+
+    const TWO_VIEWS: &str = "
+tls: { cert_file: c, key_file: k }
+backends:
+  cloudflare:
+    - zones: [example.com]
+      token_file: /dev/null
+  technitium:
+    - zones: [example.com]
+      view: internal
+      url: https://ns.example
+      token_file: /dev/null
+";
+
+    fn parse_yaml_owned(yaml: &str) -> Config {
+        Figment::new()
+            .merge(Yaml::string(yaml))
+            .extract()
+            .expect("valid YAML config")
+    }
+
+    #[test]
+    fn test_same_zone_in_two_views_is_accepted() {
+        let config = parse_yaml_owned(TWO_VIEWS);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_same_zone_twice_in_one_view_is_rejected() {
+        let yaml = TWO_VIEWS.replace("      view: internal\n", "");
+        let config = parse_yaml_owned(&yaml);
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("example.com"), "got: {err}");
+        assert!(err.contains("in view 'default'"), "got: {err}");
+    }
+
+    #[test]
+    fn test_dynamic_allowed_zone_must_be_in_default_view() {
+        let yaml = format!(
+            "{TWO_VIEWS}providers:\n  dynamic:\n    clients:\n      c:\n        allowed_domains: ['*.internal.test']\n        allowed_zones: [internal.test]\n"
+        )
+        .replace(
+            "zones: [example.com]\n      view: internal",
+            "zones: [internal.test]\n      view: internal",
+        );
+        let config = parse_yaml_owned(&yaml);
+        assert!(
+            config.validate().is_err(),
+            "a zone that exists only in a non-default view must not satisfy a dynamic client"
+        );
+    }
+
     #[test]
     fn test_validate_dynamic_reports_all_unknown_zones_per_client() {
         // A single dynamic client references three zones, none of which
@@ -1316,6 +1397,7 @@ mod tests {
         });
         errors.push(ConfigError::DuplicateZone {
             zone: "example.com".to_string(),
+            view: "default".to_string(),
             first: "cf-a".to_string(),
             second: "cf-b".to_string(),
         });
@@ -1363,6 +1445,7 @@ mod tests {
             },
             ConfigError::DuplicateZone {
                 zone: "example.com".to_string(),
+                view: "default".to_string(),
                 first: "a".to_string(),
                 second: "b".to_string(),
             },
