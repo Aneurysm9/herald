@@ -41,9 +41,9 @@ serde_yaml = "0.9"
 figment = { version = "0.10", features = ["yaml", "env"] }
 
 # DNS
-hickory-proto = { version = "0.26", default-features = false, features = ["dnssec-ring"] }
-hickory-net = { version = "0.26", default-features = false, features = ["tokio", "dnssec-ring"] }
-hickory-server = { version = "0.26", default-features = false, features = ["dnssec-ring"] }
+hickory-proto = { version = "0.26.4", default-features = false, features = ["dnssec-ring"] }
+hickory-net = { version = "0.26.4", default-features = false, features = ["tokio", "dnssec-ring"] }
+hickory-server = { version = "0.26.4", default-features = false, features = ["dnssec-ring"] }
 
 # Logging / tracing
 tracing = "0.1"

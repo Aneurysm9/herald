@@ -226,7 +226,13 @@ impl TryFrom<&RecordValue> for RData {
                     .with_context(|| format!("invalid CNAME target: {name}"))?;
                 Ok(RData::CNAME(CNAME(n)))
             }
-            RecordValue::TXT(text) => Ok(RData::TXT(TXT::new(vec![text.clone()]))),
+            RecordValue::TXT(text) => {
+                // Emitted as a single character-string, which DNS limits to
+                // 255 octets (RFC 1035 §3.3).
+                TXT::try_from(text.clone())
+                    .map(RData::TXT)
+                    .with_context(|| format!("invalid TXT value ({} bytes)", text.len()))
+            }
             RecordValue::MX { priority, exchange } => {
                 let ex = Name::from_ascii(exchange)
                     .with_context(|| format!("invalid MX exchange: {exchange}"))?;
@@ -499,6 +505,32 @@ mod tests {
             }
             .dns_record_type(),
             RecordType::MX
+        );
+    }
+
+    #[test]
+    fn test_txt_rdata_roundtrip() {
+        let original = RecordValue::TXT("v=spf1 include:_spf.example.com ~all".to_string());
+        let rdata = RData::try_from(&original).unwrap();
+        assert_eq!(RecordValue::try_from(&rdata).unwrap(), original);
+    }
+
+    #[test]
+    fn test_txt_rdata_accepts_max_length_character_string() {
+        let value = RecordValue::TXT("a".repeat(255));
+        assert!(RData::try_from(&value).is_ok());
+    }
+
+    #[test]
+    fn test_txt_rdata_rejects_overlong_character_string() {
+        // A TXT character-string is limited to 255 octets (RFC 1035 §3.3).
+        let value = RecordValue::TXT("a".repeat(256));
+        let err = RData::try_from(&value)
+            .expect_err("expected an error for a 256-byte TXT value")
+            .to_string();
+        assert!(
+            err.contains("invalid TXT value") && err.contains("256 bytes"),
+            "expected an 'invalid TXT value' error naming the length, got: {err}"
         );
     }
 }
