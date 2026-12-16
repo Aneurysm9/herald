@@ -1353,4 +1353,99 @@ mod tests {
             "delete-guard must hold while a record is unroutable"
         );
     }
+
+    #[tokio::test]
+    async fn test_stale_record_is_deleted_from_its_own_backend() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![desired("app.example.com", "A", "203.0.113.1")],
+            fail: false,
+        });
+        let (public, public_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("p1", "app.example.com", "A", "203.0.113.1")],
+        );
+        // Nothing desires this record in the internal view.
+        let (internal, internal_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("i1", "app.example.com", "A", "203.0.113.1")],
+        );
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(public) as Arc<dyn Backend>,
+            Arc::new(internal.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(*public_count.lock().unwrap(), 0, "public is in sync");
+        assert_eq!(
+            *internal_count.lock().unwrap(),
+            1,
+            "the delete must go to the internal backend"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_swapped_values_are_corrected_per_backend() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![
+                desired("app.example.com", "A", "203.0.113.1"),
+                desired_in("internal", "app.example.com", "A", "10.0.0.1"),
+            ],
+            fail: false,
+        });
+        // Each backend holds the value the other one should have.
+        let (public, public_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("p1", "app.example.com", "A", "10.0.0.1")],
+        );
+        let (internal, internal_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("i1", "app.example.com", "A", "203.0.113.1")],
+        );
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(public) as Arc<dyn Backend>,
+            Arc::new(internal.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(*public_count.lock().unwrap(), 1);
+        assert_eq!(*internal_count.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_unroutable_record_suppresses_deletes_on_every_backend() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![desired_in(
+                "nonexistent",
+                "x.example.com",
+                "A",
+                "203.0.113.2",
+            )],
+            fail: false,
+        });
+        let (public, public_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("p1", "stale.example.com", "A", "203.0.113.9")],
+        );
+        let (internal, internal_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("i1", "old.example.com", "A", "10.0.0.9")],
+        );
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(public) as Arc<dyn Backend>,
+            Arc::new(internal.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(*public_count.lock().unwrap(), 0);
+        assert_eq!(*internal_count.lock().unwrap(), 0);
+    }
 }
