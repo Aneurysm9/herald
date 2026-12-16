@@ -39,7 +39,9 @@ jobs:
           toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --all-targets -- -D warnings
+      # --locked: fail if Cargo.lock is missing, unparsable or out of sync with
+      # Cargo.toml instead of silently re-resolving dependencies.
+      - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
     name: Test (${{ matrix.toolchain }})
@@ -63,4 +65,4 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.toolchain }}
-      - run: cargo test
+      - run: cargo test --locked
