@@ -76,7 +76,7 @@ mod tests {
     fn test_empty_records_list() {
         let provider = StaticProvider::new(&StaticProviderConfig { records: vec![] });
         assert_eq!(provider.name(), "static");
-        assert!(provider.records.is_empty());
+        assert_eq!(provider.records, []);
     }
 
     #[test]
@@ -176,7 +176,7 @@ mod tests {
                 make_record("b.example.com", "A", "not-an-ip"),
             ],
         });
-        assert!(provider.records.is_empty());
+        assert_eq!(provider.records, []);
     }
 
     #[tokio::test]

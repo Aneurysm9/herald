@@ -564,7 +564,7 @@ mod tests {
         assert!(result.is_ok());
 
         let records = provider.records().await.unwrap().records;
-        assert!(records.is_empty());
+        assert_eq!(records, []);
     }
 
     #[tokio::test]
