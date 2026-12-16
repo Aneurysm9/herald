@@ -560,11 +560,11 @@ pub(crate) struct DnsServerFixture {
 }
 
 impl DnsServerFixture {
-    pub(crate) async fn default_fixture() -> Self {
-        Self::build(vec![FIXTURE_ZONE.to_string()]).await
+    pub(crate) fn default_fixture() -> Self {
+        Self::build(vec![FIXTURE_ZONE.to_string()])
     }
 
-    pub(crate) async fn build(backend_zones: Vec<String>) -> Self {
+    pub(crate) fn build(backend_zones: Vec<String>) -> Self {
         let mut clients = HashMap::new();
         clients.insert(
             FIXTURE_CLIENT.to_string(),
@@ -574,14 +574,13 @@ impl DnsServerFixture {
                 rate_limit: None,
             },
         );
-        Self::build_with_clients(backend_zones, clients).await
+        Self::build_with_clients(backend_zones, clients)
     }
 
     /// Build a default fixture but register the TSIG key under `key_name`
     /// (instead of the canonical `FIXTURE_KEY_NAME`). Used to exercise
     /// trailing-dot / hostname-variant insert behaviour.
-    #[allow(clippy::unused_async)]
-    pub(crate) async fn build_with_key_name(key_name: &str) -> Self {
+    pub(crate) fn build_with_key_name(key_name: &str) -> Self {
         let mut clients = HashMap::new();
         clients.insert(
             FIXTURE_CLIENT.to_string(),
@@ -631,8 +630,7 @@ impl DnsServerFixture {
         }
     }
 
-    #[allow(clippy::unused_async)]
-    pub(crate) async fn build_with_clients(
+    pub(crate) fn build_with_clients(
         backend_zones: Vec<String>,
         clients: HashMap<String, DynamicClientConfig>,
     ) -> Self {

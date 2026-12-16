@@ -435,7 +435,7 @@ mod tests {
 
         // Verify the challenge was actually removed
         let records = provider.records().await.unwrap().records;
-        assert!(records.is_empty());
+        assert_eq!(records, []);
     }
 
     #[tokio::test]
@@ -561,7 +561,7 @@ mod tests {
         // issue. An issue here would trip the reconciler's delete-guard and
         // permanently block cleanup of the orphaned TXT record at the backend.
         assert!(report.is_complete());
-        assert!(report.issues.is_empty());
+        assert_eq!(report.issues, []);
     }
 
     #[tokio::test]
@@ -602,7 +602,7 @@ mod tests {
 
         // The expired challenge is not served...
         let report = provider.records().await.unwrap();
-        assert!(report.records.is_empty());
+        assert_eq!(report.records, []);
         assert!(report.is_complete());
 
         // ...and has been purged from the in-memory map...

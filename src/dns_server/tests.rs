@@ -24,7 +24,7 @@ mod rfc_rcodes {
 
 #[tokio::test]
 async fn test_unsigned_update_returns_notauth() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
             format!("host.{FIXTURE_ZONE}"),
@@ -36,12 +36,12 @@ async fn test_unsigned_update_returns_notauth() {
 
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), 9); // NOTAUTH
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_unknown_tsig_key_returns_notauth() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let wrong_key = make_test_tsig_key("other.example.com", TEST_TSIG_SECRET);
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
@@ -54,12 +54,12 @@ async fn test_unknown_tsig_key_returns_notauth() {
 
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), 9);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_bad_mac_returns_notauth() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let mut msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
             format!("host.{FIXTURE_ZONE}"),
@@ -73,12 +73,12 @@ async fn test_bad_mac_returns_notauth() {
 
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), 9);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_time_skew_past_fudge_returns_notauth() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let ancient = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -95,7 +95,7 @@ async fn test_time_skew_past_fudge_returns_notauth() {
 
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), 9);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
@@ -105,7 +105,7 @@ async fn test_key_name_with_trailing_dot_authenticates() {
     // verbatim into Herald's `tsig_keys[].key_name`. Lookup strips the
     // trailing dot from the wire-format key name, so insert must do the
     // same — otherwise every signed UPDATE returns NOTAUTH.
-    let fx = DnsServerFixture::build_with_key_name("client.example.com.").await;
+    let fx = DnsServerFixture::build_with_key_name("client.example.com.");
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
             format!("host.{FIXTURE_ZONE}"),
@@ -126,7 +126,7 @@ async fn test_key_name_with_trailing_dot_authenticates() {
 
 #[tokio::test]
 async fn test_non_update_opcode_returns_refused() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     // Standard query (opcode 0)
     let msg = helpers::build_raw_query(0x0001, "example.com");
     let response = fx.server.handle_message(&msg).await;
@@ -135,7 +135,7 @@ async fn test_non_update_opcode_returns_refused() {
 
 #[tokio::test]
 async fn test_truncated_header_returns_formerr() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = [0u8; 6];
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), 1); // FORMERR
@@ -145,7 +145,7 @@ async fn test_truncated_header_returns_formerr() {
 
 #[tokio::test]
 async fn test_zocount_zero_returns_formerr() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::empty()
         .zocount_override(0)
         .add(
@@ -161,7 +161,7 @@ async fn test_zocount_zero_returns_formerr() {
 
 #[tokio::test]
 async fn test_zocount_two_returns_formerr() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .extra_zone(format!("other.{FIXTURE_ZONE}"), helpers::RTYPE_SOA, 1)
         .add(
@@ -177,7 +177,7 @@ async fn test_zocount_two_returns_formerr() {
 
 #[tokio::test]
 async fn test_zone_qtype_not_soa_returns_formerr() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .zone_qtype(helpers::RTYPE_A)
         .add(
@@ -193,7 +193,7 @@ async fn test_zone_qtype_not_soa_returns_formerr() {
 
 #[tokio::test]
 async fn test_update_rr_outside_zone_returns_notzone() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add("foo.other.org", helpers::RTYPE_A, 60, rdata_a_sample())
         .build_signed(0x0001, &fx.key);
@@ -205,7 +205,7 @@ async fn test_update_rr_outside_zone_returns_notzone() {
 
 #[tokio::test]
 async fn test_prereq_rrset_exists_match_proceeds() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
 
@@ -219,19 +219,19 @@ async fn test_prereq_rrset_exists_match_proceeds() {
 
 #[tokio::test]
 async fn test_prereq_rrset_exists_no_match_returns_nxrrset() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .prereq_rrset_exists("missing.example.com", helpers::RTYPE_A)
         .add("new.example.com", helpers::RTYPE_A, 60, rdata_a_sample())
         .build_signed(0x0001, &fx.key);
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), rfc_rcodes::NXRRSET);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_prereq_rrset_does_not_exist_conflict_returns_yxrrset() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
 
@@ -245,7 +245,7 @@ async fn test_prereq_rrset_does_not_exist_conflict_returns_yxrrset() {
 
 #[tokio::test]
 async fn test_prereq_name_in_use_no_match_returns_nxdomain() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .prereq_name_in_use("missing.example.com")
         .add("new.example.com", helpers::RTYPE_A, 60, rdata_a_sample())
@@ -256,7 +256,7 @@ async fn test_prereq_name_in_use_no_match_returns_nxdomain() {
 
 #[tokio::test]
 async fn test_prereq_name_not_in_use_conflict_returns_yxdomain() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
 
@@ -270,7 +270,7 @@ async fn test_prereq_name_not_in_use_conflict_returns_yxdomain() {
 
 #[tokio::test]
 async fn test_prereq_value_dependent_wrong_value_returns_nxrrset() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
 
@@ -288,7 +288,7 @@ async fn test_prereq_value_dependent_wrong_value_returns_nxrrset() {
 
 #[tokio::test]
 async fn test_prereq_nonzero_ttl_returns_formerr() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .prereq_raw(Prereq::Raw {
             name: "host.example.com".to_string(),
@@ -307,7 +307,7 @@ async fn test_prereq_nonzero_ttl_returns_formerr() {
 
 #[tokio::test]
 async fn test_add_new_rr_succeeds() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
             "new.example.com",
@@ -328,7 +328,7 @@ async fn test_add_new_rr_succeeds() {
 
 #[tokio::test]
 async fn test_delete_specific_rr_succeeds() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
 
@@ -342,12 +342,12 @@ async fn test_delete_specific_rr_succeeds() {
     let response = fx.server.handle_message(&msg).await;
 
     assert_eq!(extract_rcode(&response), 0);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_delete_rrset_succeeds() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
 
@@ -357,12 +357,12 @@ async fn test_delete_rrset_succeeds() {
     let response = fx.server.handle_message(&msg).await;
 
     assert_eq!(extract_rcode(&response), 0);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_delete_all_rrsets_succeeds() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "A", "192.0.2.1", 60)
         .await;
     fx.seed_record(FIXTURE_ZONE, "host.example.com", "AAAA", "2001:db8::1", 60)
@@ -374,12 +374,12 @@ async fn test_delete_all_rrsets_succeeds() {
     let response = fx.server.handle_message(&msg).await;
 
     assert_eq!(extract_rcode(&response), 0);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 #[tokio::test]
 async fn test_permission_denied_domain_returns_refused() {
-    let fx = DnsServerFixture::build(vec![FIXTURE_ZONE.to_string(), "other.org".to_string()]).await;
+    let fx = DnsServerFixture::build(vec![FIXTURE_ZONE.to_string(), "other.org".to_string()]);
 
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
@@ -391,14 +391,14 @@ async fn test_permission_denied_domain_returns_refused() {
         .build_signed(0x0001, &fx.key);
     let response = fx.server.handle_message(&msg).await;
     assert_eq!(extract_rcode(&response), 5);
-    assert!(fx.current_records().await.is_empty());
+    assert_eq!(fx.current_records().await, []);
 }
 
 // ── 5f. Atomicity ────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_atomic_update_rolls_back_on_failure() {
-    let fx = DnsServerFixture::build(vec![FIXTURE_ZONE.to_string(), "other.org".to_string()]).await;
+    let fx = DnsServerFixture::build(vec![FIXTURE_ZONE.to_string(), "other.org".to_string()]);
 
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
@@ -428,7 +428,7 @@ async fn test_atomic_update_rolls_back_on_failure() {
 
 #[tokio::test]
 async fn test_response_preserves_message_id() {
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let id = 0x55AA;
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add("host.example.com", helpers::RTYPE_A, 60, rdata_a_sample())
@@ -453,7 +453,7 @@ async fn test_successful_response_carries_signed_tsig() {
     // rejects responses without a TSIG record on signed requests with
     // "expected a TSIG or SIG(0)", reporting NOTAUTH regardless of the
     // actual rcode — making every successful UPDATE look like a failure.
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add("host.example.com", helpers::RTYPE_A, 60, rdata_a_sample())
         .build_signed(0x0001, &fx.key);
@@ -486,7 +486,7 @@ async fn test_response_tsig_verifies_against_request_key() {
     // Round-trip cryptographic check: the response MAC must validate when
     // verified with the same TSigner using the request's MAC as the
     // previous-hash chain input (RFC 8945 §5.4.1).
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let request = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add("verify.example.com", helpers::RTYPE_A, 60, rdata_a_sample())
         .build_signed(0x4242, &fx.key);
@@ -508,7 +508,7 @@ async fn test_bad_mac_response_carries_badsig_error() {
     // Per RFC 8945 §5.3.2 a bad-MAC response is unsigned but MUST still
     // carry a stub TSIG with TSIG ERROR 16 (BADSIG) so the client can
     // distinguish "MAC failed" from "no TSIG processing happened at all".
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let mut msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
             format!("host.{FIXTURE_ZONE}"),
@@ -540,7 +540,7 @@ async fn test_bad_mac_response_carries_badsig_error() {
 async fn test_unknown_key_response_carries_badkey_error() {
     // Per RFC 8945 §5.3.2 an unknown-key response is unsigned but MUST
     // carry a stub TSIG with TSIG ERROR 17 (BADKEY).
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let wrong_key = make_test_tsig_key("other.example.com", TEST_TSIG_SECRET);
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
@@ -571,7 +571,7 @@ async fn test_unknown_key_response_carries_badkey_error() {
 async fn test_unsigned_request_response_has_no_tsig() {
     // No TSIG in the request → no key to sign with, no need for a TSIG
     // stub. The response is a plain unsigned NotAuth.
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(
             format!("host.{FIXTURE_ZONE}"),
@@ -591,7 +591,7 @@ async fn test_unsigned_request_response_has_no_tsig() {
 #[tokio::test]
 async fn test_response_id_matches_request_in_signed_response() {
     // Guard: ensure response signing does not corrupt the message ID.
-    let fx = DnsServerFixture::default_fixture().await;
+    let fx = DnsServerFixture::default_fixture();
     let id = 0xCAFE;
     let msg = UpdateMessageBuilder::new(FIXTURE_ZONE)
         .add(

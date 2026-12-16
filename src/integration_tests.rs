@@ -234,7 +234,7 @@ async fn test_dynamic_dns_lifecycle() {
 
     // Verify provider emits no records
     let records = dynamic.records().await.unwrap().records;
-    assert!(records.is_empty());
+    assert_eq!(records, []);
 }
 
 // ── Tier 2: Multi-component interactions ────────────────────────────────────

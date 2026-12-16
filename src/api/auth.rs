@@ -52,15 +52,26 @@ where
 {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    // Extraction never awaits, so return a ready future instead of an `async fn`
+    // state machine (clippy::unused_async_trait_impl).
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let state: std::sync::Arc<super::AppState> = FromRef::from_ref(state);
+        std::future::ready(Self::extract(parts, &state))
+    }
+}
 
+impl AuthenticatedClient {
+    /// Authenticate the request and apply the per-client rate limit.
+    fn extract(parts: &Parts, state: &super::AppState) -> Result<Self, ApiError> {
         let auth_header = parts
             .headers
             .get("authorization")
             .and_then(|v| v.to_str().ok());
 
-        let client = authenticate(&state, auth_header)?;
+        let client = authenticate(state, auth_header)?;
 
         // Check rate limit after successful auth
         if let Some(ref limiter) = state.rate_limiter

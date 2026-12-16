@@ -268,7 +268,7 @@ mod tests {
 
         // Initially empty
         let entries = storage.load_all().unwrap();
-        assert!(entries.is_empty());
+        assert_eq!(entries, []);
 
         // Insert entry
         let key = "test_key".to_string();
@@ -342,7 +342,7 @@ mod tests {
 
         // Verify empty
         let entries = storage.load_all().unwrap();
-        assert!(entries.is_empty());
+        assert_eq!(entries, []);
     }
 
     #[test]
@@ -355,7 +355,7 @@ mod tests {
 
         // No error, database still empty
         let entries = storage.load_all().unwrap();
-        assert!(entries.is_empty());
+        assert_eq!(entries, []);
     }
 
     #[test]
