@@ -407,7 +407,7 @@ All metrics use the `herald.*` namespace:
 
 | Metric Name | Type | Labels | Description |
 |-------------|------|--------|-------------|
-| `herald.reconciliation.runs` | Counter | `status` | Number of reconciliation passes. `status` is always present: `success` or `failure` |
+| `herald.reconciliation.runs` | Counter | `status` | Number of reconciliation passes, counted once per pass. `status` is always present: `success` (every provider reported in full, every record was routed, every backend was read and every change applied), `partial` (the pass completed, but a provider failed or reported issues, a record was unroutable, a backend's records could not be fetched, or a change failed to apply) or `failure` (the pass aborted with an error) |
 | `herald.reconciliation.unroutable` | Counter | — | Desired records skipped because no backend in the record's view serves a matching zone |
 | `herald.reconciliation.duration` | Histogram | — | Duration of reconciliation passes (seconds) |
 | `herald.reconciliation.changes` | Counter | — | Changes produced by reconciliation |
@@ -455,9 +455,9 @@ Key queries for a Herald dashboard:
 rate(herald_reconciliation_runs_total[5m])
 ```
 
-**Failed reconciliation passes**:
+**Failed reconciliation passes** (any pass that was not a clean `success`):
 ```promql
-rate(herald_reconciliation_runs_total{status="failure"}[5m])
+sum(rate(herald_reconciliation_runs_total{status!="success"}[5m]))
 ```
 
 **Unroutable records** (a record names a view or zone no backend serves):
