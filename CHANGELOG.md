@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Features
+
+- Export histograms as exponential histograms. Every histogram instrument now uses base-2 exponential bucketing instead of the SDK's fixed bucket bounds, which put every sub-second duration in the first bucket. In Prometheus the classic `_bucket`/`_sum`/`_count` series are replaced by native histogram series: dashboards and alerts that query `_bucket` (or `le`) must be updated, e.g. `histogram_quantile(0.95, sum(rate(herald_reconciliation_duration_seconds[5m])))`. **BREAKING**
+
 ## [0.6.0] — 2026-12-16
 
 ### Features
