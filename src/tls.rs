@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 use crate::config::TlsConfig;
@@ -27,22 +28,44 @@ pub(crate) fn load_tls_acceptor(config: &TlsConfig) -> Result<TlsAcceptor> {
     let key: PrivateKeyDer = PrivateKeyDer::from_pem_file(&config.key_file)
         .with_context(|| format!("reading TLS key file: {}", config.key_file))?;
 
-    let server_config = ServerConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .context("setting TLS protocol versions")?
-    .with_no_client_auth()
-    .with_single_cert(certs, key)
-    .context("building TLS server config")?;
+    let server_config = ServerConfig::builder_with_provider(Arc::new(crypto_provider()))
+        .with_safe_default_protocol_versions()
+        .context("setting TLS protocol versions")?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("building TLS server config")?;
 
     Ok(TlsAcceptor::from(Arc::new(server_config)))
+}
+
+/// Crypto provider for the API server's TLS stack.
+///
+/// Chosen explicitly rather than via the process-wide default: both the
+/// `ring` and `aws-lc-rs` rustls backends are compiled in (reqwest enables
+/// `ring`), so rustls cannot pick one on its own. `aws-lc-rs` is used because
+/// it supports post-quantum key exchange (X25519MLKEM768); `ring` does not.
+fn crypto_provider() -> CryptoProvider {
+    tokio_rustls::rustls::crypto::aws_lc_rs::default_provider()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::TlsConfig;
+    use tokio_rustls::rustls::NamedGroup;
+
+    #[test]
+    fn test_crypto_provider_offers_post_quantum_key_exchange() {
+        let groups: Vec<NamedGroup> = crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert!(
+            groups.contains(&NamedGroup::X25519MLKEM768),
+            "expected hybrid post-quantum group X25519MLKEM768, got: {groups:?}"
+        );
+    }
 
     /// Write `content` to a temp path unique to this test run and return the path.
     fn write_temp(label: &str, content: &[u8]) -> String {
