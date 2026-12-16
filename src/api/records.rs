@@ -86,11 +86,13 @@ mod tests {
                 name: "www.example.com".to_string(),
                 value: RecordValue::parse("CNAME", "example.com").unwrap(),
                 ttl: 300,
+                view: crate::zone_util::DEFAULT_VIEW.to_string(),
             },
             DesiredRecord {
                 name: "example.com".to_string(),
                 value: RecordValue::parse("A", "1.2.3.4").unwrap(),
                 ttl: 300,
+                view: crate::zone_util::DEFAULT_VIEW.to_string(),
             },
         ];
 
@@ -160,6 +162,7 @@ mod tests {
                     name: "ok.example.com".to_string(),
                     value: RecordValue::parse("A", "1.2.3.4").unwrap(),
                     ttl: 300,
+                    view: crate::zone_util::DEFAULT_VIEW.to_string(),
                 }],
                 fail: false,
             }),
@@ -225,6 +228,7 @@ mod tests {
                         name: "kept.example.com".to_string(),
                         value: RecordValue::parse("A", "203.0.113.7").unwrap(),
                         ttl: 300,
+                        view: crate::zone_util::DEFAULT_VIEW.to_string(),
                     }],
                     issues: vec![crate::provider::ProviderIssue::permanent(
                         "skipping invalid record bad.example.com A: not an IP",

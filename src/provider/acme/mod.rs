@@ -349,6 +349,7 @@ impl Provider for AcmeProvider {
                     name: fqdn.clone(),
                     value: RecordValue::TXT(challenge.value.clone()),
                     ttl: 60,
+                    view: crate::zone_util::DEFAULT_VIEW.to_string(),
                 })
                 .collect();
             Ok(ProviderReport::ok(records))

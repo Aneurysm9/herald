@@ -91,7 +91,9 @@ pub(super) async fn dyndns_update(
     };
 
     // Derive zone from hostname
-    let Ok((zone, _backend_idx)) = zone_util::derive_zone(&params.hostname, &state.backends) else {
+    let Ok((zone, _backend_idx)) =
+        zone_util::derive_zone(&params.hostname, zone_util::DEFAULT_VIEW, &state.backends)
+    else {
         return (StatusCode::BAD_REQUEST, "nohost\n").into_response();
     };
 

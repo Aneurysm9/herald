@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Features
+
+- Split-horizon views: backends and static records take an optional `view`; a zone may appear once per view and a record is routed only to backends in its view
+
+- Tolerant routing: a record no backend can take is skipped, logged as `skipping unroutable record` and counted in `herald.reconciliation.unroutable`, suppressing deletions for that cycle instead of failing the whole reconciliation
+
+- `herald.reconciliation.runs` always carries a `status` label: `success`, `partial` (the pass completed but a provider failed or reported issues, a record was unroutable, a backend fetch failed or a change failed to apply) or `failure` (the pass aborted)
+
+- `herald.reconciliation.duration` is recorded for every pass, including passes with no changes and passes that fail
+
+- Config validation: a `view` on a backend or static record must be non-empty with no leading or trailing whitespace, and a static record's view must be declared by a backend; either is a startup error
+
+- Config validation: two backends (of any kind) with the same explicit `name` are rejected at startup
+
+- A record matching no zone no longer makes `herald --once` exit non-zero: it is skipped and the pass is counted as `partial`. A static record naming a view no backend declares is now a config error instead
+
 ## [0.5.0] — 2026-07-21
 
 ### Features

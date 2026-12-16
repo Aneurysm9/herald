@@ -32,12 +32,14 @@ async fn test_static_provider_reconciliation() {
                 r#type: "A".to_string(),
                 value: "203.0.113.1".to_string(),
                 ttl: 300,
+                view: None,
             },
             StaticRecord {
                 name: "mail.example.com".to_string(),
                 r#type: "MX".to_string(),
                 value: "10:mx.example.com".to_string(),
                 ttl: 300,
+                view: None,
             },
         ],
     }));
@@ -251,6 +253,7 @@ async fn test_multi_provider_merge() {
             r#type: "A".to_string(),
             value: "203.0.113.1".to_string(),
             ttl: 300,
+            view: None,
         }],
     }));
 
@@ -319,6 +322,7 @@ async fn test_provider_failure_resilience() {
             r#type: "A".to_string(),
             value: "203.0.113.1".to_string(),
             ttl: 300,
+            view: None,
         }],
     }));
 
@@ -357,12 +361,14 @@ async fn test_multi_backend_zone_routing() {
                 r#type: "A".to_string(),
                 value: "203.0.113.1".to_string(),
                 ttl: 300,
+                view: None,
             },
             StaticRecord {
                 name: "www.example.org".to_string(),
                 r#type: "A".to_string(),
                 value: "203.0.113.2".to_string(),
                 ttl: 300,
+                view: None,
             },
         ],
     }));
@@ -393,4 +399,66 @@ async fn test_multi_backend_zone_routing() {
         Change::Create(r) => assert_eq!(r.name, "www.example.org"),
         other => panic!("expected Create, got: {other:?}"),
     }
+}
+
+// ── Views: split-horizon ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_split_horizon_static_records_reach_only_their_view() {
+    let public = FakeBackend::arc_empty("public", vec!["example.com".to_string()]);
+    let internal =
+        FakeBackend::arc_empty_in_view("internal", vec!["example.com".to_string()], "internal");
+    let backends: Vec<Arc<dyn Backend>> = vec![public.clone(), internal.clone()];
+
+    let record = |name: &str, value: &str, view: Option<&str>| StaticRecord {
+        name: name.to_string(),
+        r#type: "CNAME".to_string(),
+        value: value.to_string(),
+        ttl: 300,
+        view: view.map(str::to_string),
+    };
+    let provider = Arc::new(StaticProvider::new(&StaticProviderConfig {
+        records: vec![
+            record("app.example.com", "edge.example.net", None),
+            record(
+                "app.example.com",
+                "proxy.home.example.com",
+                Some("internal"),
+            ),
+            // Internal-only name: must never reach the public backend.
+            record(
+                "nas.example.com",
+                "proxy.home.example.com",
+                Some("internal"),
+            ),
+        ],
+    }));
+    let providers: Vec<Arc<dyn Provider>> = vec![provider];
+
+    Reconciler::new(false, Metrics::noop())
+        .reconcile(&providers, &backends)
+        .await
+        .unwrap();
+
+    let describe = |changes: Vec<Change>| -> Vec<String> {
+        let mut v: Vec<String> = changes.iter().map(ToString::to_string).collect();
+        v.sort();
+        v
+    };
+    let public_changes = describe(public.take_applied_changes().await);
+    let internal_changes = describe(internal.take_applied_changes().await);
+
+    assert_eq!(public_changes.len(), 1, "got: {public_changes:?}");
+    assert!(public_changes[0].contains("edge.example.net"));
+    assert!(
+        !public_changes.iter().any(|c| c.contains("nas.example.com")),
+        "internal-only name leaked to the public backend: {public_changes:?}"
+    );
+
+    assert_eq!(internal_changes.len(), 2, "got: {internal_changes:?}");
+    assert!(
+        internal_changes
+            .iter()
+            .all(|c| c.contains("proxy.home.example.com"))
+    );
 }

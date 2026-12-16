@@ -7,7 +7,13 @@ use crate::backend::Backend;
 use anyhow::Result;
 use std::sync::Arc;
 
+/// View used by every backend and record that does not name one.
+pub(crate) const DEFAULT_VIEW: &str = "default";
+
 /// Derive the zone and backend index for a given FQDN using longest suffix matching.
+///
+/// Matching is restricted to backends whose [`Backend::view`] equals `view`;
+/// zones declared by backends in other views are never considered.
 ///
 /// This function implements the core Herald zone derivation algorithm:
 /// 1. Normalize FQDN and zones (trim dots, lowercase)
@@ -26,13 +32,20 @@ use std::sync::Arc;
 ///
 /// # Errors
 ///
-/// Returns an error if no backend zone matches the FQDN.
-pub(crate) fn derive_zone(fqdn: &str, backends: &[Arc<dyn Backend>]) -> Result<(String, usize)> {
+/// Returns an error if no backend zone in `view` matches the FQDN.
+pub(crate) fn derive_zone(
+    fqdn: &str,
+    view: &str,
+    backends: &[Arc<dyn Backend>],
+) -> Result<(String, usize)> {
     let fqdn_normalized = fqdn.trim_end_matches('.').to_lowercase();
 
     let mut best_match: Option<(String, usize, usize)> = None; // (zone, zone_len, backend_idx)
 
     for (backend_idx, backend) in backends.iter().enumerate() {
+        if backend.view() != view {
+            continue;
+        }
         for zone in backend.zones() {
             let zone_normalized = zone.trim_end_matches('.').to_lowercase();
 
@@ -61,11 +74,12 @@ pub(crate) fn derive_zone(fqdn: &str, backends: &[Arc<dyn Backend>]) -> Result<(
         .map(|(zone, _, backend_idx)| (zone, backend_idx))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "no backend found for FQDN {} (available backends: {})",
+                "no backend found for FQDN {} in view {} (available backends: {})",
                 fqdn,
+                view,
                 backends
                     .iter()
-                    .map(|b| format!("{}[{}]", b.name(), b.zones().join(", ")))
+                    .map(|b| format!("{}@{}[{}]", b.name(), b.view(), b.zones().join(", ")))
                     .collect::<Vec<_>>()
                     .join("; ")
             )
@@ -82,6 +96,14 @@ mod tests {
 
     struct TestBackend {
         zones: Vec<String>,
+        view: String,
+    }
+
+    fn backend(zones: &[&str], view: &str) -> Arc<dyn Backend> {
+        Arc::new(TestBackend {
+            zones: zones.iter().map(|z| (*z).to_string()).collect(),
+            view: view.to_string(),
+        })
     }
 
     impl Named for TestBackend {
@@ -93,6 +115,10 @@ mod tests {
     impl Backend for TestBackend {
         fn zones(&self) -> Vec<String> {
             self.zones.clone()
+        }
+
+        fn view(&self) -> &str {
+            &self.view
         }
 
         fn get_records(
@@ -113,9 +139,10 @@ mod tests {
     fn test_exact_match() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["example.com".to_string()],
+            view: DEFAULT_VIEW.to_string(),
         })];
 
-        let (zone, idx) = derive_zone("example.com", &backends).unwrap();
+        let (zone, idx) = derive_zone("example.com", DEFAULT_VIEW, &backends).unwrap();
         assert_eq!(zone, "example.com");
         assert_eq!(idx, 0);
     }
@@ -124,9 +151,10 @@ mod tests {
     fn test_subdomain_match() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["example.com".to_string()],
+            view: DEFAULT_VIEW.to_string(),
         })];
 
-        let (zone, idx) = derive_zone("www.example.com", &backends).unwrap();
+        let (zone, idx) = derive_zone("www.example.com", DEFAULT_VIEW, &backends).unwrap();
         assert_eq!(zone, "example.com");
         assert_eq!(idx, 0);
     }
@@ -135,9 +163,10 @@ mod tests {
     fn test_longest_suffix_match() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["example.com".to_string(), "sub.example.com".to_string()],
+            view: DEFAULT_VIEW.to_string(),
         })];
 
-        let (zone, idx) = derive_zone("host.sub.example.com", &backends).unwrap();
+        let (zone, idx) = derive_zone("host.sub.example.com", DEFAULT_VIEW, &backends).unwrap();
         assert_eq!(zone, "sub.example.com"); // Longest match
         assert_eq!(idx, 0);
     }
@@ -147,13 +176,15 @@ mod tests {
         let backends: Vec<Arc<dyn Backend>> = vec![
             Arc::new(TestBackend {
                 zones: vec!["example.com".to_string()],
+                view: DEFAULT_VIEW.to_string(),
             }),
             Arc::new(TestBackend {
                 zones: vec!["example.org".to_string()],
+                view: DEFAULT_VIEW.to_string(),
             }),
         ];
 
-        let (zone, idx) = derive_zone("www.example.org", &backends).unwrap();
+        let (zone, idx) = derive_zone("www.example.org", DEFAULT_VIEW, &backends).unwrap();
         assert_eq!(zone, "example.org");
         assert_eq!(idx, 1); // Second backend
     }
@@ -162,9 +193,10 @@ mod tests {
     fn test_trailing_dot_normalization() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["example.com.".to_string()], // Zone has trailing dot
+            view: DEFAULT_VIEW.to_string(),
         })];
 
-        let (zone, idx) = derive_zone("www.example.com", &backends).unwrap();
+        let (zone, idx) = derive_zone("www.example.com", DEFAULT_VIEW, &backends).unwrap();
         assert_eq!(zone, "example.com.");
         assert_eq!(idx, 0);
     }
@@ -173,9 +205,10 @@ mod tests {
     fn test_case_insensitive() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["Example.COM".to_string()],
+            view: DEFAULT_VIEW.to_string(),
         })];
 
-        let (zone, idx) = derive_zone("WWW.example.com", &backends).unwrap();
+        let (zone, idx) = derive_zone("WWW.example.com", DEFAULT_VIEW, &backends).unwrap();
         assert_eq!(zone, "Example.COM"); // Returns original case
         assert_eq!(idx, 0);
     }
@@ -184,9 +217,10 @@ mod tests {
     fn test_no_match() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["example.com".to_string()],
+            view: DEFAULT_VIEW.to_string(),
         })];
 
-        let result = derive_zone("www.other.org", &backends);
+        let result = derive_zone("www.other.org", DEFAULT_VIEW, &backends);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("no backend found"));
     }
@@ -195,10 +229,41 @@ mod tests {
     fn test_partial_suffix_no_match() {
         let backends: Vec<Arc<dyn Backend>> = vec![Arc::new(TestBackend {
             zones: vec!["example.com".to_string()],
+            view: DEFAULT_VIEW.to_string(),
         })];
 
         // "notexample.com" should NOT match "example.com"
-        let result = derive_zone("notexample.com", &backends);
+        let result = derive_zone("notexample.com", DEFAULT_VIEW, &backends);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_view_selects_backend_for_shared_zone() {
+        let backends = vec![
+            backend(&["example.com"], DEFAULT_VIEW),
+            backend(&["example.com"], "internal"),
+        ];
+        let (_, idx) = derive_zone("www.example.com", DEFAULT_VIEW, &backends).unwrap();
+        assert_eq!(idx, 0);
+        let (_, idx) = derive_zone("www.example.com", "internal", &backends).unwrap();
+        assert_eq!(idx, 1);
+    }
+
+    #[test]
+    fn test_longer_zone_in_other_view_is_ignored() {
+        // "internal" has no sub.example.com zone, so it must not borrow the default view's.
+        let backends = vec![
+            backend(&["sub.example.com"], DEFAULT_VIEW),
+            backend(&["example.com"], "internal"),
+        ];
+        let (zone, idx) = derive_zone("host.sub.example.com", "internal", &backends).unwrap();
+        assert_eq!((zone.as_str(), idx), ("example.com", 1));
+    }
+
+    #[test]
+    fn test_unknown_view_errors_and_names_the_view() {
+        let backends = vec![backend(&["example.com"], DEFAULT_VIEW)];
+        let err = derive_zone("www.example.com", "internal", &backends).unwrap_err();
+        assert!(err.to_string().contains("view internal"), "got: {err}");
     }
 }

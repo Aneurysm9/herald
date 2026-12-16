@@ -29,6 +29,7 @@ const MANAGED_COMMENT: &str = "managed-by: herald";
 /// - Requires explicit record data fields based on type (ipAddress, cname, text, etc.)
 pub(crate) struct TechnitiumBackend {
     name: String,
+    view: String,
     client: Client,
     api_base: String,
     zones: Vec<String>,
@@ -53,6 +54,9 @@ impl TechnitiumBackend {
             .to_string();
 
         let name = config.name.unwrap_or_else(|| format!("technitium-{index}"));
+        let view = config
+            .view
+            .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
 
         tracing::info!(
             name = %name,
@@ -63,6 +67,7 @@ impl TechnitiumBackend {
 
         Ok(Self {
             name,
+            view,
             client: Client::new(),
             api_base: config.url,
             zones: config.zones,
@@ -75,6 +80,7 @@ impl TechnitiumBackend {
     fn with_base_url(name: String, api_base: String, zones: Vec<String>, token: String) -> Self {
         Self {
             name,
+            view: crate::zone_util::DEFAULT_VIEW.to_string(),
             client: Client::new(),
             api_base,
             zones,
@@ -290,6 +296,10 @@ impl Named for TechnitiumBackend {
 }
 
 impl Backend for TechnitiumBackend {
+    fn view(&self) -> &str {
+        &self.view
+    }
+
     fn zones(&self) -> Vec<String> {
         self.zones.clone()
     }
@@ -479,6 +489,31 @@ mod tests {
             vec!["test.local".to_string()],
             "test-token".to_string(),
         )
+    }
+
+    async fn backend_with_view(view: Option<String>) -> TechnitiumBackend {
+        TechnitiumBackend::new(
+            TechnitiumConfig {
+                name: None,
+                view,
+                zones: vec!["test.local".to_string()],
+                url: "http://ns.invalid:5380".to_string(),
+                token_file: "/dev/null".to_string(),
+            },
+            0,
+            Metrics::noop(),
+        )
+        .await
+        .expect("backend construction makes no network calls")
+    }
+
+    #[tokio::test]
+    async fn test_view_comes_from_config_and_defaults() {
+        let internal = backend_with_view(Some("internal".to_string())).await;
+        assert_eq!(internal.view(), "internal");
+
+        let default = backend_with_view(None).await;
+        assert_eq!(default.view(), "default");
     }
 
     fn technitium_records_response(records: &serde_json::Value) -> serde_json::Value {

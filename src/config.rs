@@ -112,6 +112,10 @@ pub(crate) struct CloudflareConfig {
     #[serde(default)]
     pub name: Option<String>,
 
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    pub view: Option<String>,
+
     /// List of Cloudflare zone names to manage (e.g., `["example.com", "example.org"]`)
     pub zones: Vec<String>,
 
@@ -128,6 +132,10 @@ pub(crate) struct TechnitiumConfig {
     /// Optional name for logging (defaults to "technitium-{index}")
     #[serde(default)]
     pub name: Option<String>,
+
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    pub view: Option<String>,
 
     /// List of Technitium zone names to manage (e.g., `["internal.example.org", "home.local"]`)
     pub zones: Vec<String>,
@@ -152,6 +160,10 @@ pub(crate) struct Rfc2136BackendConfig {
     /// Optional name for logging (defaults to "rfc2136-{index}")
     #[serde(default)]
     pub name: Option<String>,
+
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    pub view: Option<String>,
 
     /// List of zone names this backend manages (e.g., `["internal.example.com"]`)
     pub zones: Vec<String>,
@@ -209,6 +221,9 @@ pub(crate) struct StaticRecord {
     pub value: String,
     #[serde(default = "default_ttl")]
     pub ttl: u32,
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    pub view: Option<String>,
 }
 
 fn default_ttl() -> u32 {
@@ -382,9 +397,10 @@ pub(crate) enum ConfigError {
     #[error("backend {desc}: tsig_key_file and tsig_key_name must both be set or both omitted")]
     Rfc2136TsigPartial { desc: String },
 
-    #[error("zone '{zone}' appears in both {first} and {second}")]
+    #[error("zone '{zone}' appears in both {first} and {second} in view '{view}'")]
     DuplicateZone {
         zone: String,
+        view: String,
         first: String,
         second: String,
     },
@@ -406,6 +422,25 @@ pub(crate) enum ConfigError {
          which is not defined in providers.dynamic.clients"
     )]
     TsigClientUnknown { key_name: String, client: String },
+
+    #[error("{owner}: view '{view}' must not be empty or have leading or trailing whitespace")]
+    InvalidViewName { owner: String, view: String },
+
+    #[error("static record '{record}' is in view '{view}', which is not declared by any backend")]
+    StaticViewUndeclared { record: String, view: String },
+
+    #[error("backend name '{name}' is used by both {first} and {second}")]
+    DuplicateBackendName {
+        name: String,
+        first: String,
+        second: String,
+    },
+}
+
+/// Whether `view` is acceptable as a view name: non-empty, with no leading
+/// or trailing whitespace. Names are otherwise compared verbatim.
+fn view_name_is_valid(view: &str) -> bool {
+    !view.is_empty() && view.trim() == view
 }
 
 /// A collection of configuration validation errors, reported together at
@@ -472,7 +507,10 @@ impl Config {
     pub(crate) fn validate(&self) -> Result<(), ConfigErrors> {
         let mut errors = ConfigErrors::default();
         let backend_zones = self.backends.validate(&mut errors);
-        self.providers.validate(&backend_zones, &mut errors);
+        let declared_views = self.backends.validate_views(&mut errors);
+        self.backends.validate_names(&mut errors);
+        self.providers
+            .validate(&backend_zones, &declared_views, &mut errors);
         if let Some(ref dns) = self.dns_server {
             dns.validate(&self.providers, &mut errors);
         }
@@ -523,32 +561,45 @@ impl Rfc2136BackendConfig {
 }
 
 impl BackendsConfig {
-    /// Validate all backends and return the set of all configured zone names.
+    /// Validate all backends and return the set of zone names configured in
+    /// the default view.
     ///
     /// Pushes errors into `errors` for any per-backend issues (empty zones,
-    /// rfc2136 tsig partial) and any cross-backend duplicates. Always returns
-    /// the partial set of zones successfully declared so that downstream
+    /// rfc2136 tsig partial) and any duplicate zone within one view; the same
+    /// zone may appear once per view. Always returns the partial set of
+    /// default-view zones successfully declared so that downstream
     /// provider validation can run against it without phantom "zone not
     /// configured" cascades caused by an unrelated upstream failure.
     fn validate(&self, errors: &mut ConfigErrors) -> std::collections::HashSet<String> {
-        let mut seen: HashMap<String, String> = HashMap::new(); // zone → first backend desc
-        let mut all_zones: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // (view, zone) → first backend desc. The same zone may appear once per view.
+        let mut seen: HashMap<(String, String), String> = HashMap::new();
+        // Zones of default-view backends only: dynamic clients publish in the
+        // default view, so only these may satisfy `allowed_zones`.
+        let mut default_zones: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for (i, cf) in self.cloudflare.iter().enumerate() {
             let desc = cf
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("cloudflare[{i}]"));
+            let view = cf
+                .view
+                .clone()
+                .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
             for zone in cf.validate(i, errors) {
-                if let Some(first) = seen.get(&zone) {
+                let key = (view.clone(), zone.clone());
+                if let Some(first) = seen.get(&key) {
                     errors.push(ConfigError::DuplicateZone {
                         zone: zone.clone(),
+                        view: view.clone(),
                         first: first.clone(),
                         second: desc.clone(),
                     });
                 } else {
-                    seen.insert(zone.clone(), desc.clone());
-                    all_zones.insert(zone);
+                    seen.insert(key, desc.clone());
+                    if view == crate::zone_util::DEFAULT_VIEW {
+                        default_zones.insert(zone);
+                    }
                 }
             }
         }
@@ -557,41 +608,170 @@ impl BackendsConfig {
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("technitium[{i}]"));
+            let view = tech
+                .view
+                .clone()
+                .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
             for zone in tech.validate(i, errors) {
-                if let Some(first) = seen.get(&zone) {
+                let key = (view.clone(), zone.clone());
+                if let Some(first) = seen.get(&key) {
                     errors.push(ConfigError::DuplicateZone {
                         zone: zone.clone(),
+                        view: view.clone(),
                         first: first.clone(),
                         second: desc.clone(),
                     });
                 } else {
-                    seen.insert(zone.clone(), desc.clone());
-                    all_zones.insert(zone);
+                    seen.insert(key, desc.clone());
+                    if view == crate::zone_util::DEFAULT_VIEW {
+                        default_zones.insert(zone);
+                    }
                 }
             }
         }
         for (i, rfc) in self.rfc2136.iter().enumerate() {
             let desc = rfc.name.clone().unwrap_or_else(|| format!("rfc2136[{i}]"));
+            let view = rfc
+                .view
+                .clone()
+                .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
             for zone in rfc.validate(i, errors) {
-                if let Some(first) = seen.get(&zone) {
+                let key = (view.clone(), zone.clone());
+                if let Some(first) = seen.get(&key) {
                     errors.push(ConfigError::DuplicateZone {
                         zone: zone.clone(),
+                        view: view.clone(),
                         first: first.clone(),
                         second: desc.clone(),
                     });
                 } else {
-                    seen.insert(zone.clone(), desc.clone());
-                    all_zones.insert(zone);
+                    seen.insert(key, desc.clone());
+                    if view == crate::zone_util::DEFAULT_VIEW {
+                        default_zones.insert(zone);
+                    }
                 }
             }
         }
 
-        all_zones
+        default_zones
+    }
+
+    /// Every backend as (description, explicit view), across all kinds. The
+    /// description is the backend's name, or `kind[index]` if it has none.
+    fn described_views(&self) -> Vec<(String, Option<&str>)> {
+        let describe = |name: &Option<String>, kind: &str, i: usize| {
+            name.clone().unwrap_or_else(|| format!("{kind}[{i}]"))
+        };
+        let cloudflare = self
+            .cloudflare
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (describe(&b.name, "cloudflare", i), b.view.as_deref()));
+        let technitium = self
+            .technitium
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (describe(&b.name, "technitium", i), b.view.as_deref()));
+        let rfc2136 = self
+            .rfc2136
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (describe(&b.name, "rfc2136", i), b.view.as_deref()));
+        cloudflare.chain(technitium).chain(rfc2136).collect()
+    }
+
+    /// Reject an explicit `name` shared by two backends, of any kinds.
+    ///
+    /// The name identifies a backend in logs and keys the rfc2136 state
+    /// database. Backends without an explicit name get index-based default
+    /// names and are not checked.
+    fn validate_names(&self, errors: &mut ConfigErrors) {
+        let cloudflare = self
+            .cloudflare
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (format!("cloudflare[{i}]"), b.name.as_ref()));
+        let technitium = self
+            .technitium
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (format!("technitium[{i}]"), b.name.as_ref()));
+        let rfc2136 = self
+            .rfc2136
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (format!("rfc2136[{i}]"), b.name.as_ref()));
+
+        // explicit name → position of the first backend using it
+        let mut seen: HashMap<&String, String> = HashMap::new();
+        for (position, name) in cloudflare.chain(technitium).chain(rfc2136) {
+            let Some(name) = name else { continue };
+            if let Some(first) = seen.get(name) {
+                errors.push(ConfigError::DuplicateBackendName {
+                    name: name.clone(),
+                    first: first.clone(),
+                    second: position,
+                });
+            } else {
+                seen.insert(name, position);
+            }
+        }
+    }
+
+    /// Validate every backend's view name and return the set of views the
+    /// backends declare (an absent `view` declares the default view).
+    ///
+    /// A malformed view name is reported and left out of the returned set.
+    fn validate_views(&self, errors: &mut ConfigErrors) -> std::collections::HashSet<String> {
+        let mut declared = std::collections::HashSet::new();
+        for (desc, view) in self.described_views() {
+            let view = view.unwrap_or(crate::zone_util::DEFAULT_VIEW);
+            if view_name_is_valid(view) {
+                declared.insert(view.to_string());
+            } else {
+                errors.push(ConfigError::InvalidViewName {
+                    owner: format!("backend {desc}"),
+                    view: view.to_string(),
+                });
+            }
+        }
+        declared
+    }
+}
+
+impl StaticProviderConfig {
+    /// Validate each record's view: it must be well-formed and declared by
+    /// some backend. An absent `view` is the default view, which counts as
+    /// declared only if some backend is in it.
+    fn validate(
+        &self,
+        declared_views: &std::collections::HashSet<String>,
+        errors: &mut ConfigErrors,
+    ) {
+        for record in &self.records {
+            let desc = format!("{} {}", record.name, record.r#type);
+            let view = record
+                .view
+                .as_deref()
+                .unwrap_or(crate::zone_util::DEFAULT_VIEW);
+            if !view_name_is_valid(view) {
+                errors.push(ConfigError::InvalidViewName {
+                    owner: format!("static record '{desc}'"),
+                    view: view.to_string(),
+                });
+            } else if !declared_views.contains(view) {
+                errors.push(ConfigError::StaticViewUndeclared {
+                    record: desc,
+                    view: view.to_string(),
+                });
+            }
+        }
     }
 }
 
 impl DynamicProviderConfig {
-    /// Validate that all client `allowed_zones` reference zones in some backend.
+    /// Validate that all client `allowed_zones` reference zones in some
+    /// default-view backend (dynamic clients always publish in the default view).
     fn validate(
         &self,
         backend_zones: &std::collections::HashSet<String>,
@@ -611,12 +791,17 @@ impl DynamicProviderConfig {
 }
 
 impl ProvidersConfig {
-    /// Validate providers against the set of known backend zones.
+    /// Validate providers against the set of known default-view backend
+    /// zones and the set of views the backends declare.
     fn validate(
         &self,
         backend_zones: &std::collections::HashSet<String>,
+        declared_views: &std::collections::HashSet<String>,
         errors: &mut ConfigErrors,
     ) {
+        if let Some(ref r#static) = self.r#static {
+            r#static.validate(declared_views, errors);
+        }
         if let Some(ref dynamic) = self.dynamic {
             dynamic.validate(backend_zones, errors);
         }
@@ -695,6 +880,7 @@ mod tests {
                     name: Some("cf-test".to_string()),
                     zones: vec!["example.com".to_string()],
                     token_file: "/tmp/token".to_string(),
+                    view: None,
                 }],
                 technitium: vec![],
                 rfc2136: vec![],
@@ -891,6 +1077,7 @@ mod tests {
             zones: vec!["example.com".to_string()], // same zone as cloudflare
             url: "http://localhost:5380".to_string(),
             token_file: "/tmp/token".to_string(),
+            view: None,
         });
         let err = config.validate().unwrap_err().to_string();
         assert!(
@@ -974,6 +1161,7 @@ mod tests {
             primary_nameserver: "ns1.example.com:53".to_string(),
             tsig_key_file: Some("/tmp/key".to_string()),
             tsig_key_name: None, // missing key_name
+            view: None,
         });
         let err = config.validate().unwrap_err().to_string();
         assert!(
@@ -994,6 +1182,7 @@ mod tests {
             zones: vec!["example.com".to_string()],
             url: "http://localhost:5380".to_string(),
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
         config.backends.rfc2136.push(Rfc2136BackendConfig {
             name: Some("bind-a".to_string()),
@@ -1001,6 +1190,7 @@ mod tests {
             primary_nameserver: "ns1.example.com:53".to_string(),
             tsig_key_file: None,
             tsig_key_name: None,
+            view: None,
         });
 
         let errors = config.validate().unwrap_err();
@@ -1029,6 +1219,195 @@ mod tests {
             msg.contains("bind-a"),
             "expected mention of rfc2136 backend, got: {msg}"
         );
+    }
+
+    // ── View tests ────────────────────────────────────────────────────────────
+
+    const TWO_VIEWS: &str = "
+tls: { cert_file: c, key_file: k }
+backends:
+  cloudflare:
+    - zones: [example.com]
+      token_file: /dev/null
+  technitium:
+    - zones: [example.com]
+      view: internal
+      url: https://ns.example
+      token_file: /dev/null
+";
+
+    fn parse_yaml_owned(yaml: &str) -> Config {
+        Figment::new()
+            .merge(Yaml::string(yaml))
+            .extract()
+            .expect("valid YAML config")
+    }
+
+    #[test]
+    fn test_same_zone_in_two_views_is_accepted() {
+        let config = parse_yaml_owned(TWO_VIEWS);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_same_zone_twice_in_one_view_is_rejected() {
+        let yaml = TWO_VIEWS.replace("      view: internal\n", "");
+        let config = parse_yaml_owned(&yaml);
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("example.com"), "got: {err}");
+        assert!(err.contains("in view 'default'"), "got: {err}");
+    }
+
+    #[test]
+    fn test_dynamic_allowed_zone_must_be_in_default_view() {
+        let yaml = format!(
+            "{TWO_VIEWS}providers:\n  dynamic:\n    clients:\n      c:\n        allowed_domains: ['*.internal.test']\n        allowed_zones: [internal.test]\n"
+        )
+        .replace(
+            "zones: [example.com]\n      view: internal",
+            "zones: [internal.test]\n      view: internal",
+        );
+        let config = parse_yaml_owned(&yaml);
+        assert!(
+            config.validate().is_err(),
+            "a zone that exists only in a non-default view must not satisfy a dynamic client"
+        );
+    }
+
+    /// `TWO_VIEWS` plus one static record; `extra` is appended to the record
+    /// as further YAML lines (e.g. its `view`).
+    fn two_views_with_static_record(extra: &str) -> Config {
+        parse_yaml_owned(&format!(
+            "{TWO_VIEWS}providers:\n  static:\n    records:\n      - name: www.example.com\n        type: A\n        value: 192.0.2.1\n{extra}"
+        ))
+    }
+
+    #[test]
+    fn test_empty_view_is_rejected() {
+        let yaml = TWO_VIEWS.replace("view: internal", "view: ''");
+        let err = parse_yaml_owned(&yaml).validate().unwrap_err().to_string();
+        assert!(err.contains("technitium[0]"), "got: {err}");
+        assert!(err.contains("view ''"), "got: {err}");
+
+        let err = two_views_with_static_record("        view: ''\n")
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("www.example.com"), "got: {err}");
+        assert!(err.contains("view ''"), "got: {err}");
+    }
+
+    #[test]
+    fn test_padded_view_is_rejected() {
+        let yaml = TWO_VIEWS.replace("view: internal", "view: ' internal'");
+        let err = parse_yaml_owned(&yaml).validate().unwrap_err().to_string();
+        assert!(err.contains("technitium[0]"), "got: {err}");
+        assert!(err.contains("view ' internal'"), "got: {err}");
+
+        let errors = two_views_with_static_record("        view: 'internal '\n")
+            .validate()
+            .unwrap_err();
+        let err = errors.to_string();
+        assert!(err.contains("www.example.com"), "got: {err}");
+        assert!(err.contains("view 'internal '"), "got: {err}");
+        assert_eq!(
+            errors.len(),
+            1,
+            "a malformed view must not also be reported as undeclared: {err}"
+        );
+    }
+
+    #[test]
+    fn test_static_record_with_undeclared_view_is_rejected() {
+        let err = two_views_with_static_record("        view: dmz\n")
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("www.example.com"), "got: {err}");
+        assert!(err.contains("view 'dmz'"), "got: {err}");
+        assert!(err.contains("not declared by any backend"), "got: {err}");
+    }
+
+    #[test]
+    fn test_static_record_with_declared_non_default_view_is_accepted() {
+        let config = two_views_with_static_record("        view: internal\n");
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_explicit_default_view_behaves_like_absent() {
+        // A default-view backend exists: both spellings are accepted.
+        assert!(two_views_with_static_record("").validate().is_ok());
+        assert!(
+            two_views_with_static_record("        view: default\n")
+                .validate()
+                .is_ok()
+        );
+
+        // An explicit `view: default` on a backend declares the default view
+        // exactly as an absent one does: the zone now collides with cloudflare's.
+        let yaml = TWO_VIEWS.replace("view: internal", "view: default");
+        let err = parse_yaml_owned(&yaml).validate().unwrap_err().to_string();
+        assert!(err.contains("in view 'default'"), "got: {err}");
+
+        // No backend is in the default view: both spellings are rejected with
+        // the same error.
+        let no_default = |extra: &str| {
+            let yaml = format!(
+                "{TWO_VIEWS}providers:\n  static:\n    records:\n      - name: www.example.com\n        type: A\n        value: 192.0.2.1\n{extra}"
+            )
+            .replace(
+                "    - zones: [example.com]\n      token_file: /dev/null\n",
+                "    - zones: [example.com]\n      view: public\n      token_file: /dev/null\n",
+            );
+            parse_yaml_owned(&yaml).validate().unwrap_err().to_string()
+        };
+        let absent = no_default("");
+        let explicit = no_default("        view: default\n");
+        assert!(absent.contains("view 'default'"), "got: {absent}");
+        assert!(
+            absent.contains("not declared by any backend"),
+            "got: {absent}"
+        );
+        assert_eq!(absent, explicit);
+    }
+
+    #[test]
+    fn test_duplicate_backend_names_are_rejected() {
+        // Same explicit name on backends of two different kinds, in
+        // different views (so the zones themselves do not collide).
+        let yaml = TWO_VIEWS
+            .replace(
+                "    - zones: [example.com]\n      token_file",
+                "    - name: edge\n      zones: [example.com]\n      token_file",
+            )
+            .replace(
+                "    - zones: [example.com]\n      view: internal",
+                "    - name: edge\n      zones: [example.com]\n      view: internal",
+            );
+        let errors = parse_yaml_owned(&yaml).validate().unwrap_err();
+        let err = errors.to_string();
+        assert_eq!(errors.len(), 1, "got: {err}");
+        assert!(err.contains("backend name 'edge'"), "got: {err}");
+        assert!(err.contains("cloudflare[0]"), "got: {err}");
+        assert!(err.contains("technitium[0]"), "got: {err}");
+    }
+
+    #[test]
+    fn test_unnamed_backends_of_the_same_kind_are_accepted() {
+        let yaml = "
+tls: { cert_file: c, key_file: k }
+backends:
+  rfc2136:
+    - zones: [example.com]
+      primary_nameserver: ns1.example.com
+    - zones: [example.com]
+      view: internal
+      primary_nameserver: ns2.example.com
+";
+        let config = parse_yaml_owned(yaml);
+        assert!(config.backends.rfc2136.iter().all(|b| b.name.is_none()));
+        assert!(config.validate().is_ok());
     }
 
     #[test]
@@ -1146,6 +1525,7 @@ mod tests {
             name: Some("cf-second".to_string()),
             zones: vec!["example.com".to_string()],
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
         config.providers.dynamic = Some(DynamicProviderConfig {
             clients: HashMap::from([(
@@ -1192,6 +1572,7 @@ mod tests {
             primary_nameserver: "ns1.example.com:53".to_string(),
             tsig_key_file: Some("/tmp/key".to_string()),
             tsig_key_name: None, // second violation: tsig partial
+            view: None,
         });
 
         let errors = config.validate().unwrap_err();
@@ -1226,12 +1607,14 @@ mod tests {
             name: Some("cf-second".to_string()),
             zones: vec!["example.com".to_string()],
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
         config.backends.technitium.push(TechnitiumConfig {
             name: Some("tech-dup".to_string()),
             zones: vec!["example.com".to_string()], // duplicates cf-second
             url: "http://localhost:5380".to_string(),
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
 
         let errors = config.validate().unwrap_err();
@@ -1288,6 +1671,7 @@ mod tests {
         });
         errors.push(ConfigError::DuplicateZone {
             zone: "example.com".to_string(),
+            view: "default".to_string(),
             first: "cf-a".to_string(),
             second: "cf-b".to_string(),
         });
@@ -1335,6 +1719,7 @@ mod tests {
             },
             ConfigError::DuplicateZone {
                 zone: "example.com".to_string(),
+                view: "default".to_string(),
                 first: "a".to_string(),
                 second: "b".to_string(),
             },
@@ -1346,6 +1731,19 @@ mod tests {
             ConfigError::TsigClientUnknown {
                 key_name: "k".to_string(),
                 client: "c".to_string(),
+            },
+            ConfigError::InvalidViewName {
+                owner: "backend cloudflare[0]".to_string(),
+                view: " v".to_string(),
+            },
+            ConfigError::StaticViewUndeclared {
+                record: "www.example.com A".to_string(),
+                view: "internal".to_string(),
+            },
+            ConfigError::DuplicateBackendName {
+                name: "edge".to_string(),
+                first: "cloudflare[0]".to_string(),
+                second: "technitium[0]".to_string(),
             },
         ];
         for case in cases {

@@ -27,6 +27,7 @@ const MANAGED_COMMENT: &str = "managed-by: herald";
 /// safe coexistence with manual changes.
 pub(crate) struct CloudflareBackend {
     name: String,
+    view: String,
     client: Client,
     api_base: String,
     /// Maps zone name → Cloudflare zone ID
@@ -59,6 +60,11 @@ impl CloudflareBackend {
             .clone()
             .unwrap_or_else(|| format!("cloudflare-{index}"));
 
+        let view = config
+            .view
+            .clone()
+            .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string());
+
         let client = Client::new();
         let api_base = CF_API_BASE.to_string();
 
@@ -78,6 +84,7 @@ impl CloudflareBackend {
 
         Ok(Self {
             name,
+            view,
             client,
             api_base,
             zone_ids,
@@ -90,6 +97,7 @@ impl CloudflareBackend {
     fn with_base_url(api_base: String, zone_ids: HashMap<String, String>, token: String) -> Self {
         Self {
             name: "cloudflare-test".to_string(),
+            view: crate::zone_util::DEFAULT_VIEW.to_string(),
             client: Client::new(),
             api_base,
             zone_ids,
@@ -422,6 +430,10 @@ impl Named for CloudflareBackend {
 }
 
 impl Backend for CloudflareBackend {
+    fn view(&self) -> &str {
+        &self.view
+    }
+
     fn zones(&self) -> Vec<String> {
         self.zone_ids.keys().cloned().collect()
     }

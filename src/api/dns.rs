@@ -51,8 +51,10 @@ pub(crate) async fn set_dns_record(
     let zone = if let Some(z) = req.zone {
         z
     } else {
-        let (z, _backend_idx) = zone_util::derive_zone(&req.name, &state.backends)
-            .map_err(|e| ApiError::BadRequest(format!("could not derive zone from FQDN: {e}")))?;
+        let (z, _backend_idx) =
+            zone_util::derive_zone(&req.name, zone_util::DEFAULT_VIEW, &state.backends).map_err(
+                |e| ApiError::BadRequest(format!("could not derive zone from FQDN: {e}")),
+            )?;
         z
     };
 
@@ -82,8 +84,10 @@ pub(crate) async fn delete_dns_record(
     let zone = if let Some(z) = req.zone {
         z
     } else {
-        let (z, _backend_idx) = zone_util::derive_zone(&req.name, &state.backends)
-            .map_err(|e| ApiError::BadRequest(format!("could not derive zone from FQDN: {e}")))?;
+        let (z, _backend_idx) =
+            zone_util::derive_zone(&req.name, zone_util::DEFAULT_VIEW, &state.backends).map_err(
+                |e| ApiError::BadRequest(format!("could not derive zone from FQDN: {e}")),
+            )?;
         z
     };
 

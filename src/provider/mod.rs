@@ -24,6 +24,8 @@ pub(crate) struct DesiredRecord {
     pub value: RecordValue,
     /// TTL in seconds
     pub ttl: u32,
+    /// View this record is published in (see `Backend::view`).
+    pub view: String,
 }
 
 impl fmt::Display for DesiredRecord {
@@ -35,20 +37,33 @@ impl fmt::Display for DesiredRecord {
             self.value.type_str(),
             self.value,
             self.ttl
-        )
+        )?;
+        if self.view != crate::zone_util::DEFAULT_VIEW {
+            write!(f, " view={}", self.view)?;
+        }
+        Ok(())
     }
 }
 
 /// Serializes to a flat JSON format for API compatibility:
 /// `{"name": "...", "record_type": "A", "value": "...", "ttl": 300}`
+///
+/// A record in a non-default view carries an additional `"view": "..."` key.
+/// The key is omitted for the default view, so the shape is unchanged for
+/// deployments that do not use views.
 impl Serialize for DesiredRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("DesiredRecord", 4)?;
+        let non_default = self.view != crate::zone_util::DEFAULT_VIEW;
+        let mut s =
+            serializer.serialize_struct("DesiredRecord", if non_default { 5 } else { 4 })?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("record_type", self.value.type_str())?;
         s.serialize_field("value", &self.value.value_str())?;
         s.serialize_field("ttl", &self.ttl)?;
+        if non_default {
+            s.serialize_field("view", &self.view)?;
+        }
         s.end()
     }
 }
@@ -215,6 +230,32 @@ impl<T: Named> Named for Arc<T> {
 impl<T: Provider> Provider for Arc<T> {
     fn records(&self) -> Pin<Box<dyn Future<Output = Result<ProviderReport>> + Send + '_>> {
         T::records(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_serialize_omits_default_view_and_includes_others() {
+        let mut r = DesiredRecord {
+            name: "app.example.com".to_string(),
+            value: RecordValue::parse("A", "203.0.113.1").unwrap(),
+            ttl: 300,
+            view: crate::zone_util::DEFAULT_VIEW.to_string(),
+        };
+        let json = serde_json::to_value(&r).unwrap();
+        assert!(
+            json.get("view").is_none(),
+            "default view must not change the API shape"
+        );
+        assert!(r.to_string().ends_with("(ttl=300)"), "got: {r}");
+
+        r.view = "internal".to_string();
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["view"], "internal");
+        assert!(r.to_string().ends_with("view=internal"), "got: {r}");
     }
 }
 

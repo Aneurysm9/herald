@@ -239,6 +239,7 @@ async fn init_backends(config: &Config, metrics: Metrics) -> Result<Vec<Arc<dyn 
 
         tracing::info!(
             backend = %backend.name(),
+            view = %backend.view(),
             zones = ?backend.zones(),
             "cloudflare backend initialized"
         );
@@ -254,6 +255,7 @@ async fn init_backends(config: &Config, metrics: Metrics) -> Result<Vec<Arc<dyn 
 
         tracing::info!(
             backend = %backend.name(),
+            view = %backend.view(),
             zones = ?backend.zones(),
             "technitium backend initialized"
         );
@@ -269,6 +271,7 @@ async fn init_backends(config: &Config, metrics: Metrics) -> Result<Vec<Arc<dyn 
 
         tracing::info!(
             backend = %backend.name(),
+            view = %backend.view(),
             zones = ?backend.zones(),
             "rfc2136 backend initialized"
         );
@@ -283,12 +286,15 @@ async fn init_backends(config: &Config, metrics: Metrics) -> Result<Vec<Arc<dyn 
         );
     }
 
-    // Validate: no zone overlap between backends
+    // Validate: no zone overlap between backends of the same view
     let mut all_zones = std::collections::HashSet::new();
     for backend in &backends {
         for zone in backend.zones() {
-            if !all_zones.insert(zone.clone()) {
-                anyhow::bail!("zone {zone} managed by multiple backends");
+            if !all_zones.insert((backend.view().to_string(), zone.clone())) {
+                anyhow::bail!(
+                    "zone {zone} managed by multiple backends in view {}",
+                    backend.view()
+                );
             }
         }
     }

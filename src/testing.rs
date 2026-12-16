@@ -465,6 +465,7 @@ pub(crate) struct FakeBackend {
     zones: Vec<String>,
     provider: Option<Arc<DynamicProvider>>,
     applied_changes: tokio::sync::Mutex<Vec<Change>>,
+    view: String,
 }
 
 impl FakeBackend {
@@ -478,6 +479,7 @@ impl FakeBackend {
             zones,
             provider: Some(provider),
             applied_changes: tokio::sync::Mutex::new(Vec::new()),
+            view: crate::zone_util::DEFAULT_VIEW.to_string(),
         })
     }
 
@@ -488,6 +490,22 @@ impl FakeBackend {
             zones,
             provider: None,
             applied_changes: tokio::sync::Mutex::new(Vec::new()),
+            view: crate::zone_util::DEFAULT_VIEW.to_string(),
+        })
+    }
+
+    /// Create a `FakeBackend` without a provider, in a named view.
+    pub(crate) fn arc_empty_in_view(
+        name: impl Into<String>,
+        zones: Vec<String>,
+        view: impl Into<String>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            zones,
+            provider: None,
+            applied_changes: tokio::sync::Mutex::new(Vec::new()),
+            view: view.into(),
         })
     }
 
@@ -507,6 +525,10 @@ impl Named for FakeBackend {
 impl Backend for FakeBackend {
     fn zones(&self) -> Vec<String> {
         self.zones.clone()
+    }
+
+    fn view(&self) -> &str {
+        &self.view
     }
 
     fn get_records(

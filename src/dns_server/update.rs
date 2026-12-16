@@ -52,7 +52,7 @@ pub(super) fn validate_update_record(
     let rtype = record.record_type();
     let dns_class = record.dns_class;
 
-    let (zone, _) = derive_zone(&name, backends)
+    let (zone, _) = derive_zone(&name, crate::zone_util::DEFAULT_VIEW, backends)
         .map_err(|_| DnsError::NotZone(format!("no zone found for {name}")))?;
 
     dynamic_provider
