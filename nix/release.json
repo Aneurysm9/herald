@@ -1,13 +1,13 @@
 {
-  "version": "0.6.0",
+  "version": "0.7.0",
   "binaries": {
     "x86_64-linux": {
-      "url": "https://github.com/Aneurysm9/herald/releases/download/v0.6.0/herald-linux-x86_64",
-      "hash": "sha256-p1wcT7rTiEYEfZbqIleGCo1XB8i3Usk3/gTZkMY+/QM="
+      "url": "https://github.com/Aneurysm9/herald/releases/download/v0.7.0/herald-linux-x86_64",
+      "hash": "sha256-RQv/d2EVURee4W8urRkZz6mxmTlf+h1HSjoN2us+sDU="
     },
     "aarch64-linux": {
-      "url": "https://github.com/Aneurysm9/herald/releases/download/v0.6.0/herald-linux-aarch64",
-      "hash": "sha256-+lBQvDhXBvdvVylf3E+3OMCGf1vYsX9tAHG+tOE62no="
+      "url": "https://github.com/Aneurysm9/herald/releases/download/v0.7.0/herald-linux-aarch64",
+      "hash": "sha256-s32q2//is2YvcLh5KWHrR0l7Ig1rf/8zsz4cbYME8L4="
     }
   }
 }
