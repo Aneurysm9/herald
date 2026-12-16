@@ -22,7 +22,7 @@ jobs:
         with:
           # Pinned to match the Clippy job: rustfmt output can change between
           # stable releases. Bump both together.
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: rustfmt
       - run: cargo fmt -- --check
 
@@ -36,7 +36,7 @@ jobs:
           # Pinned on purpose: clippy::pedantic + `-D warnings` means every new
           # stable release can add lints that fail unrelated PRs. Bump this
           # deliberately and fix any new lints in the same change.
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - run: cargo clippy --all-targets -- -D warnings
