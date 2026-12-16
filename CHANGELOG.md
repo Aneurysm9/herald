@@ -14,6 +14,8 @@
 
 - Config validation: a `view` on a backend or static record must be non-empty with no leading or trailing whitespace, and a static record's view must be declared by a backend; either is a startup error
 
+- Config validation: two backends (of any kind) with the same explicit `name` are rejected at startup
+
 - A record matching no zone no longer makes `herald --once` exit non-zero: it is skipped and the pass is counted as `partial`. A static record naming a view no backend declares is now a config error instead
 
 ## [0.5.0] — 2026-07-21
