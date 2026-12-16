@@ -52,3 +52,15 @@ updates:
           - "crypto-common"
           - "block-buffer"
           - "subtle"
+
+  # Workflow actions are pinned by commit SHA; keep the pins current. Batched
+  # into one PR since action bumps are independent of each other and of the
+  # crate updates above.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
