@@ -6,7 +6,6 @@ description = "DNS control plane for multi-provider record management with ACME 
 license = "MIT"
 rust-version = "1.98"
 repository = "https://github.com/Aneurysm9/herald"
-homepage = "https://github.com/Aneurysm9/herald"
 keywords = ["dns", "cloudflare", "acme", "technitium", "reconciliation"]
 categories = ["network-programming"]
 readme = "README.md"
@@ -22,7 +21,6 @@ tokio = { version = "1", features = ["full"] }
 # Web framework
 axum = { version = "0.8", features = ["macros"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["trace", "cors"] }
 
 # HTTP client (for Cloudflare & Technitium APIs)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
@@ -43,7 +41,6 @@ figment = { version = "0.10", features = ["yaml", "env"] }
 # DNS
 hickory-proto = { version = "0.26.4", default-features = false, features = ["dnssec-ring"] }
 hickory-net = { version = "0.26.4", default-features = false, features = ["tokio", "dnssec-ring"] }
-hickory-server = { version = "0.26.4", default-features = false, features = ["dnssec-ring"] }
 
 # Logging / tracing
 tracing = "0.1"
