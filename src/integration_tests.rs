@@ -32,12 +32,14 @@ async fn test_static_provider_reconciliation() {
                 r#type: "A".to_string(),
                 value: "203.0.113.1".to_string(),
                 ttl: 300,
+                view: None,
             },
             StaticRecord {
                 name: "mail.example.com".to_string(),
                 r#type: "MX".to_string(),
                 value: "10:mx.example.com".to_string(),
                 ttl: 300,
+                view: None,
             },
         ],
     }));
@@ -251,6 +253,7 @@ async fn test_multi_provider_merge() {
             r#type: "A".to_string(),
             value: "203.0.113.1".to_string(),
             ttl: 300,
+            view: None,
         }],
     }));
 
@@ -319,6 +322,7 @@ async fn test_provider_failure_resilience() {
             r#type: "A".to_string(),
             value: "203.0.113.1".to_string(),
             ttl: 300,
+            view: None,
         }],
     }));
 
@@ -357,12 +361,14 @@ async fn test_multi_backend_zone_routing() {
                 r#type: "A".to_string(),
                 value: "203.0.113.1".to_string(),
                 ttl: 300,
+                view: None,
             },
             StaticRecord {
                 name: "www.example.org".to_string(),
                 r#type: "A".to_string(),
                 value: "203.0.113.2".to_string(),
                 ttl: 300,
+                view: None,
             },
         ],
     }));

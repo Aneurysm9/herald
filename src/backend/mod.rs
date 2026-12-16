@@ -50,6 +50,13 @@ pub(crate) trait Backend: Named + Send + Sync {
     /// a given FQDN via longest suffix matching.
     fn zones(&self) -> Vec<String>;
 
+    /// The view this backend belongs to. Records are routed only to backends
+    /// in their own view, which is what lets one zone exist in two backends
+    /// (split-horizon). Defaults to [`crate::zone_util::DEFAULT_VIEW`].
+    fn view(&self) -> &str {
+        crate::zone_util::DEFAULT_VIEW
+    }
+
     /// Fetch all existing records managed by this backend.
     fn get_records(&self)
     -> Pin<Box<dyn Future<Output = Result<Vec<ExistingRecord>>> + Send + '_>>;

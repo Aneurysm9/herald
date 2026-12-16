@@ -375,6 +375,7 @@ impl Provider for DynamicProvider {
                         name: key.name.clone(),
                         value,
                         ttl: entry.ttl,
+                        view: crate::zone_util::DEFAULT_VIEW.to_string(),
                     }),
                     Err(e) => {
                         tracing::error!(

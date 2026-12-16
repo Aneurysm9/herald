@@ -112,6 +112,11 @@ pub(crate) struct CloudflareConfig {
     #[serde(default)]
     pub name: Option<String>,
 
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
+    pub view: Option<String>,
+
     /// List of Cloudflare zone names to manage (e.g., `["example.com", "example.org"]`)
     pub zones: Vec<String>,
 
@@ -128,6 +133,11 @@ pub(crate) struct TechnitiumConfig {
     /// Optional name for logging (defaults to "technitium-{index}")
     #[serde(default)]
     pub name: Option<String>,
+
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
+    pub view: Option<String>,
 
     /// List of Technitium zone names to manage (e.g., `["internal.example.org", "home.local"]`)
     pub zones: Vec<String>,
@@ -152,6 +162,11 @@ pub(crate) struct Rfc2136BackendConfig {
     /// Optional name for logging (defaults to "rfc2136-{index}")
     #[serde(default)]
     pub name: Option<String>,
+
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
+    pub view: Option<String>,
 
     /// List of zone names this backend manages (e.g., `["internal.example.com"]`)
     pub zones: Vec<String>,
@@ -209,6 +224,10 @@ pub(crate) struct StaticRecord {
     pub value: String,
     #[serde(default = "default_ttl")]
     pub ttl: u32,
+    /// View this belongs to. Absent means "default".
+    #[serde(default)]
+    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
+    pub view: Option<String>,
 }
 
 fn default_ttl() -> u32 {
@@ -695,6 +714,7 @@ mod tests {
                     name: Some("cf-test".to_string()),
                     zones: vec!["example.com".to_string()],
                     token_file: "/tmp/token".to_string(),
+                    view: None,
                 }],
                 technitium: vec![],
                 rfc2136: vec![],
@@ -891,6 +911,7 @@ mod tests {
             zones: vec!["example.com".to_string()], // same zone as cloudflare
             url: "http://localhost:5380".to_string(),
             token_file: "/tmp/token".to_string(),
+            view: None,
         });
         let err = config.validate().unwrap_err().to_string();
         assert!(
@@ -974,6 +995,7 @@ mod tests {
             primary_nameserver: "ns1.example.com:53".to_string(),
             tsig_key_file: Some("/tmp/key".to_string()),
             tsig_key_name: None, // missing key_name
+            view: None,
         });
         let err = config.validate().unwrap_err().to_string();
         assert!(
@@ -994,6 +1016,7 @@ mod tests {
             zones: vec!["example.com".to_string()],
             url: "http://localhost:5380".to_string(),
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
         config.backends.rfc2136.push(Rfc2136BackendConfig {
             name: Some("bind-a".to_string()),
@@ -1001,6 +1024,7 @@ mod tests {
             primary_nameserver: "ns1.example.com:53".to_string(),
             tsig_key_file: None,
             tsig_key_name: None,
+            view: None,
         });
 
         let errors = config.validate().unwrap_err();
@@ -1146,6 +1170,7 @@ mod tests {
             name: Some("cf-second".to_string()),
             zones: vec!["example.com".to_string()],
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
         config.providers.dynamic = Some(DynamicProviderConfig {
             clients: HashMap::from([(
@@ -1192,6 +1217,7 @@ mod tests {
             primary_nameserver: "ns1.example.com:53".to_string(),
             tsig_key_file: Some("/tmp/key".to_string()),
             tsig_key_name: None, // second violation: tsig partial
+            view: None,
         });
 
         let errors = config.validate().unwrap_err();
@@ -1226,12 +1252,14 @@ mod tests {
             name: Some("cf-second".to_string()),
             zones: vec!["example.com".to_string()],
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
         config.backends.technitium.push(TechnitiumConfig {
             name: Some("tech-dup".to_string()),
             zones: vec!["example.com".to_string()], // duplicates cf-second
             url: "http://localhost:5380".to_string(),
             token_file: "/tmp/t".to_string(),
+            view: None,
         });
 
         let errors = config.validate().unwrap_err();

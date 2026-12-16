@@ -24,6 +24,8 @@ pub(crate) struct DesiredRecord {
     pub value: RecordValue,
     /// TTL in seconds
     pub ttl: u32,
+    /// View this record is published in (see `Backend::view`).
+    pub view: String,
 }
 
 impl fmt::Display for DesiredRecord {

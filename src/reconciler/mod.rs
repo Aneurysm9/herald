@@ -214,7 +214,8 @@ impl Reconciler {
         records
             .into_iter()
             .map(|record| {
-                let (zone, _backend_idx) = zone_util::derive_zone(&record.name, backends)?;
+                let (zone, _backend_idx) =
+                    zone_util::derive_zone(&record.name, &record.view, backends)?;
                 Ok(EnrichedRecord {
                     zone,
                     name: record.name,
@@ -467,6 +468,7 @@ mod tests {
             name: name.to_string(),
             value: RecordValue::parse(rtype, value).unwrap(),
             ttl: 300,
+            view: crate::zone_util::DEFAULT_VIEW.to_string(),
         }
     }
 

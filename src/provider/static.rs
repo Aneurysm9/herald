@@ -28,6 +28,7 @@ impl StaticProvider {
                     name: r.name.clone(),
                     value,
                     ttl: r.ttl,
+                    view: crate::zone_util::DEFAULT_VIEW.to_string(),
                 }),
                 Err(e) => {
                     tracing::error!(
@@ -69,6 +70,7 @@ mod tests {
             r#type: record_type.to_string(),
             value: value.to_string(),
             ttl: 300,
+            view: None,
         }
     }
 
@@ -138,6 +140,7 @@ mod tests {
                 r#type: "A".to_string(),
                 value: "1.2.3.4".to_string(),
                 ttl: 60,
+                view: None,
             }],
         });
         assert_eq!(provider.records[0].ttl, 60);

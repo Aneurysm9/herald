@@ -42,6 +42,7 @@ mod tests {
                 name: "new.example.com".to_string(),
                 value: crate::provider::RecordValue::parse("A", "1.2.3.4").unwrap(),
                 ttl: 300,
+                view: crate::zone_util::DEFAULT_VIEW.to_string(),
             }],
             fail: false,
         })];

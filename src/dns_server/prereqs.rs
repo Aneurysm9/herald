@@ -22,8 +22,9 @@ pub(super) async fn evaluate_prereqs(
     let zone_name = zone_query.name().to_utf8();
     let zone_name_trimmed = zone_name.trim_end_matches('.');
 
-    let (zone, backend_idx) = derive_zone(zone_name_trimmed, backends)
-        .map_err(|_| DnsError::NotZone(format!("no backend for zone {zone_name}")))?;
+    let (zone, backend_idx) =
+        derive_zone(zone_name_trimmed, crate::zone_util::DEFAULT_VIEW, backends)
+            .map_err(|_| DnsError::NotZone(format!("no backend for zone {zone_name}")))?;
     let backend = &backends[backend_idx];
 
     // Collect unique prerequisite names and fetch records per name.
