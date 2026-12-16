@@ -421,6 +421,14 @@ All metrics use the `herald.*` namespace:
 | `herald.backend.api_calls` | Counter | `operation`, `status` | Backend API calls (`operation=get_records/create/update/delete`, `status=success/error`) |
 | `herald.backend.api_duration` | Histogram | `operation` | Duration of backend API calls (seconds) |
 
+Every histogram is exported as an OpenTelemetry **exponential histogram** (base-2 buckets, at most 160 of them, scale up to 20), never with fixed bucket bounds. The buckets adapt to the observed range, so sub-second durations keep their resolution. Prometheus stores an exponential histogram as a single **native histogram** series: there are no classic `_bucket`/`_sum`/`_count` series and no `le` label. Query the series directly:
+
+```promql
+histogram_quantile(0.95, sum(rate(herald_reconciliation_duration_seconds[5m])))
+```
+
+Use `histogram_count()` and `histogram_sum()` on the same series where a classic histogram would use `_count` and `_sum`. The receiving backend must accept native histograms; a pipeline that cannot represent exponential histograms drops these metrics.
+
 ### Prometheus Integration
 
 Use the OpenTelemetry Collector to scrape OTLP and expose Prometheus metrics:
@@ -482,7 +490,7 @@ sum(rate(herald_backend_api_calls_total{status="error"}[5m]))
 
 **P95 reconciliation duration**:
 ```promql
-histogram_quantile(0.95, rate(herald_reconciliation_duration_bucket[5m]))
+histogram_quantile(0.95, sum(rate(herald_reconciliation_duration_seconds[5m])))
 ```
 
 ## ACME Integration
