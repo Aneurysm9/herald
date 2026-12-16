@@ -40,6 +40,18 @@ Herald includes a NixOS module (`services.herald`) in the [nixos repo](https://g
         token_file = config.sops.secrets.herald_cloudflare_token.path;
       };
 
+      # Split-horizon: a second backend serving the same zone in another view.
+      # See "Split-horizon with views" below.
+      # backends.technitium = [
+      #   {
+      #     name = "technitium-internal";
+      #     view = "internal";
+      #     zones = [ "example.com" ];
+      #     url = "http://localhost:5380";
+      #     token_file = config.sops.secrets.herald_technitium_token.path;
+      #   }
+      # ];
+
       providers = {
         static.records = [
           {
@@ -49,6 +61,14 @@ Herald includes a NixOS module (`services.herald`) in the [nixos repo](https://g
             ttl = 300;
             zone = "example.com";
           }
+          # Published only to backends in the "internal" view:
+          # {
+          #   name = "www.example.com";
+          #   type = "CNAME";
+          #   value = "proxy.internal.example.org";
+          #   ttl = 300;
+          #   view = "internal";
+          # }
         ];
 
         acme = {
@@ -77,7 +97,7 @@ Herald includes a NixOS module (`services.herald`) in the [nixos repo](https://g
 
       telemetry = {
         enabled = true;
-        otlp_endpoint = "http://localhost:4318";
+        otlp_endpoint = "http://localhost:4318/v1/metrics";
       };
     };
   };
@@ -182,7 +202,11 @@ All configuration keys with types, defaults, and environment variable overrides.
 | `tokens_file` | string | (optional) | `HERALD_TOKENS_FILE` | Path to JSON file with client tokens (shared by ACME and dynamic DNS) |
 | `backends.cloudflare.zones` | array | (required) | (not supported) | List of Cloudflare zone names to manage |
 | `backends.cloudflare.token_file` | string | (required) | `HERALD_BACKENDS_CLOUDFLARE_TOKEN_FILE` | Path to Cloudflare API token file |
+| `backends.cloudflare[].view` | string | `"default"` | (not supported) | View this backend serves (see [Split-horizon with views](#split-horizon-with-views)) |
+| `backends.technitium[].view` | string | `"default"` | (not supported) | View this backend serves |
+| `backends.rfc2136[].view` | string | `"default"` | (not supported) | View this backend serves |
 | `providers.static.records` | array | `[]` | (not supported) | Static DNS records to manage |
+| `providers.static.records[].view` | string | `"default"` | (not supported) | View this record is published in; it is sent only to backends in the same view |
 | `providers.acme.zone` | string | (required if acme enabled) | — | Target zone for ACME challenges |
 | `providers.acme.domain` | string | (required if acme enabled) | — | Base domain for ACME challenges |
 | `providers.acme.clients` | map | — | — | Client configurations with allowed_domains |
@@ -191,7 +215,7 @@ All configuration keys with types, defaults, and environment variable overrides.
 | `reconciler.interval` | string | `"1m"` | `HERALD_RECONCILER_INTERVAL` | Reconciliation interval |
 | `reconciler.dry_run` | bool | `false` | `HERALD_RECONCILER_DRY_RUN` | Dry-run mode (log only, don't apply) |
 | `telemetry.enabled` | bool | `false` | `HERALD_TELEMETRY_ENABLED` | Enable OpenTelemetry metrics export |
-| `telemetry.otlp_endpoint` | string | (from env) | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP endpoint URL |
+| `telemetry.otlp_endpoint` | string | (from env) | `OTEL_EXPORTER_OTLP_ENDPOINT` | Full OTLP/HTTP metrics URL, used verbatim (include `/v1/metrics`). The env var is a base URL instead; see [OpenTelemetry Setup](#opentelemetry-setup) |
 
 ### Duration Format
 
@@ -363,7 +387,7 @@ Enable telemetry in the config:
 ```yaml
 telemetry:
   enabled: true
-  otlp_endpoint: "http://localhost:4318"
+  otlp_endpoint: "http://localhost:4318/v1/metrics"
 ```
 
 Or via environment:
@@ -372,13 +396,19 @@ export HERALD_TELEMETRY_ENABLED=true
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
 
+The two forms differ, and getting it wrong fails quietly (the collector answers 404 and no metrics arrive):
+
+- `telemetry.otlp_endpoint` is passed to the exporter programmatically and is used **verbatim**. Nothing is appended, so it must be the full metrics URL including the `/v1/metrics` path. `http://localhost:4318` on its own posts to `/`.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` is a **base URL**: the exporter appends `/v1/metrics` to it. It is only consulted when `telemetry.otlp_endpoint` is unset. `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, if set, takes precedence over it and is used verbatim like the config key.
+
 ### Metrics Reference
 
-All metrics use the `herald.*` namespace. 14 metrics are exported:
+All metrics use the `herald.*` namespace:
 
 | Metric Name | Type | Labels | Description |
 |-------------|------|--------|-------------|
-| `herald.reconciliation.runs` | Counter | — | Number of reconciliation passes |
+| `herald.reconciliation.runs` | Counter | `status` | Number of reconciliation passes. `status` is always present: `success` or `failure` |
+| `herald.reconciliation.unroutable` | Counter | — | Desired records skipped because no backend in the record's view serves a matching zone |
 | `herald.reconciliation.duration` | Histogram | — | Duration of reconciliation passes (seconds) |
 | `herald.reconciliation.changes` | Counter | — | Changes produced by reconciliation |
 | `herald.provider.records` | Gauge | `provider` | Number of records from each provider |
@@ -423,6 +453,16 @@ Key queries for a Herald dashboard:
 **Reconciliation rate**:
 ```promql
 rate(herald_reconciliation_runs_total[5m])
+```
+
+**Failed reconciliation passes**:
+```promql
+rate(herald_reconciliation_runs_total{status="failure"}[5m])
+```
+
+**Unroutable records** (a record names a view or zone no backend serves):
+```promql
+increase(herald_reconciliation_unroutable_total[15m]) > 0
 ```
 
 **Change breakdown**:
@@ -653,6 +693,40 @@ providers:
 ```
 
 The client can now set records in either zone, but only for domains matching the allowed patterns.
+
+## Split-horizon with views
+
+A *view* lets the same zone exist in more than one backend with different contents, for example a public `example.com` in Cloudflare and an internal `example.com` on a resolver that only your own network queries. Every backend belongs to exactly one view and every record names one view. A backend or record that does not set `view` is in the view named `default`, so configurations that do not use views behave as before.
+
+```yaml
+backends:
+  cloudflare:
+    - zones: ["example.com"]          # no view → "default"
+      token_file: ...
+  technitium:
+    - zones: ["home.example.com"]     # no view → "default"
+      url: ...
+      token_file: ...
+    - name: technitium-internal
+      view: internal                    # optional string
+      zones: ["example.com"]          # same zone as cloudflare: allowed, different view
+      url: ...
+      token_file: ...
+providers:
+  static:
+    records:
+      - { name: app.example.com, type: CNAME, value: edge.example.net, ttl: 300 }
+      - { name: app.example.com, type: CNAME, value: proxy.home.example.com, ttl: 300, view: internal }
+```
+
+Rules:
+
+- **A zone may appear once per view.** Two backends in the same view declaring the same zone is a configuration error; the same zone in two different views is allowed.
+- **A record goes only to backends in its view.** The zone is chosen by longest-suffix match among the zones of backends in that view; backends in other views are never considered, even if they declare a longer matching zone.
+- **Only static records can name a view.** `view` is accepted on every backend kind (`cloudflare`, `technitium`, `rfc2136`) and on static records. The ACME and dynamic providers, the DNS UPDATE receiver and the dynamic DNS API always use `default`.
+- **A record no backend can take is skipped, not fatal.** If no backend in the record's view serves a matching zone, the record is dropped for that cycle, logged as `skipping unroutable record`, and counted in `herald.reconciliation.unroutable`. The rest of the reconciliation proceeds, but **deletions are suppressed for that cycle**, because the desired state is known to be incomplete. Creates and updates still apply. Fix the record's `view` or add a backend for it to restore deletions.
+
+Records in a non-default view are shown with a ` view=<name>` suffix in logs and carry a `"view"` key in the records API response; records in the default view are unchanged.
 
 ## RFC 2136 Backend
 

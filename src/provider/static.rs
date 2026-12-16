@@ -28,7 +28,10 @@ impl StaticProvider {
                     name: r.name.clone(),
                     value,
                     ttl: r.ttl,
-                    view: crate::zone_util::DEFAULT_VIEW.to_string(),
+                    view: r
+                        .view
+                        .clone()
+                        .unwrap_or_else(|| crate::zone_util::DEFAULT_VIEW.to_string()),
                 }),
                 Err(e) => {
                     tracing::error!(
@@ -180,6 +183,17 @@ mod tests {
             ],
         });
         assert_eq!(provider.records, []);
+    }
+
+    #[test]
+    fn test_view_defaults_and_passes_through() {
+        let mut internal = make_record("app.example.com", "CNAME", "proxy.home.example.com");
+        internal.view = Some("internal".to_string());
+        let provider = StaticProvider::new(&StaticProviderConfig {
+            records: vec![make_record("www.example.com", "A", "203.0.113.1"), internal],
+        });
+        assert_eq!(provider.records[0].view, "default");
+        assert_eq!(provider.records[1].view, "internal");
     }
 
     #[tokio::test]

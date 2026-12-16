@@ -223,7 +223,6 @@ pub(crate) struct StaticRecord {
     pub ttl: u32,
     /// View this belongs to. Absent means "default".
     #[serde(default)]
-    #[allow(dead_code)] // parsed but not consumed until view routing is wired up
     pub view: Option<String>,
 }
 

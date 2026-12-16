@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Features
+
+- Split-horizon views: backends and static records take an optional `view`; a zone may appear once per view and a record is routed only to backends in its view
+
+- Tolerant routing: a record no backend can take is skipped, logged as `skipping unroutable record` and counted in `herald.reconciliation.unroutable`, suppressing deletions for that cycle instead of failing the whole reconciliation
+
+- `herald.reconciliation.runs` always carries a `status` label (`success` or `failure`)
+
 ## [0.5.0] — 2026-07-21
 
 ### Features
