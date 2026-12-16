@@ -1,22 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] — 2026-12-16
 
 ### Features
 
-- Split-horizon views: backends and static records take an optional `view`; a zone may appear once per view and a record is routed only to backends in its view
+- Views (split-horizon), tolerant routing, run status (#75)([52e426d](https://github.com/Aneurysm9/herald/commit/52e426dbaa03af4e9af41230b1b5f4a9578a3c48))
 
-- Tolerant routing: a record no backend can take is skipped, logged as `skipping unroutable record` and counted in `herald.reconciliation.unroutable`, suppressing deletions for that cycle instead of failing the whole reconciliation
 
-- `herald.reconciliation.runs` always carries a `status` label: `success`, `partial` (the pass completed but a provider failed or reported issues, a record was unroutable, a backend fetch failed or a change failed to apply) or `failure` (the pass aborted)
+### Bug Fixes
 
-- `herald.reconciliation.duration` is recorded for every pass, including passes with no changes and passes that fail
+- Remove duplicate Cargo.lock entry left by merge (#61)([8c52675](https://github.com/Aneurysm9/herald/commit/8c526754f9f157b941b8abd8ddad8bd807ca8861))
 
-- Config validation: a `view` on a backend or static record must be non-empty with no leading or trailing whitespace, and a static record's view must be declared by a backend; either is a startup error
+- Bump hickory to 0.26.4 and use fallible TXT constructor (#60)([b6fa051](https://github.com/Aneurysm9/herald/commit/b6fa051ff15699d1da25cfc7b5cd8ab942640dc0))
 
-- Config validation: two backends (of any kind) with the same explicit `name` are rejected at startup
+- Use aws-lc-rs crypto provider for the API server (#57)([4e59c9d](https://github.com/Aneurysm9/herald/commit/4e59c9dc9a7017c104d0c24209ad59ebc195d324))
 
-- A record matching no zone no longer makes `herald --once` exit non-zero: it is skipped and the pass is counted as `partial`. A static record naming a view no backend declares is now a config error instead
+- Resolve Rust 1.99 clippy lints and pin the lint toolchain (#56)([d410ceb](https://github.com/Aneurysm9/herald/commit/d410ceb64d3e7b35e3a6bf606a7995f8341082ed))
 
 ## [0.5.0] — 2026-07-21
 
