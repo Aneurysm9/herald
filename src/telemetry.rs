@@ -59,6 +59,9 @@ pub(crate) struct Metrics {
     // Delete-guard
     pub deletions_suppressed: Counter<u64>,
 
+    /// Desired records skipped because no backend in their view owns a matching zone.
+    pub reconciliation_unroutable: Counter<u64>,
+
     // Rate limiting
     pub rate_limit_rejected: Counter<u64>,
 }
@@ -181,6 +184,10 @@ impl Metrics {
             deletions_suppressed: meter
                 .u64_counter("herald.reconciliation.deletions_suppressed")
                 .with_description("Deletions skipped because desired state was incomplete")
+                .build(),
+            reconciliation_unroutable: meter
+                .u64_counter("herald.reconciliation.unroutable")
+                .with_description("Desired records skipped because no backend could take them")
                 .build(),
             rate_limit_rejected: meter
                 .u64_counter("herald.rate_limit.rejected")

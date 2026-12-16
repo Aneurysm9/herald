@@ -38,10 +38,11 @@ impl Reconciler {
     ///
     /// This method:
     /// 1. Collects desired records from all providers
-    /// 2. Derives zones for records without explicit zones (using longest-suffix matching)
+    /// 2. Routes each record to a backend in its view and derives its zone
+    ///    (longest-suffix matching); unroutable records are skipped
     /// 3. Fetches actual records from all backends
-    /// 4. Diffs desired vs actual, producing changes (create/update/delete)
-    /// 5. Partitions changes by backend and applies them
+    /// 4. Diffs desired vs actual per backend, producing changes (create/update/delete)
+    /// 5. Applies each change to the backend it was computed against
     ///
     /// The reconciler only touches records tagged with `managed: true` at the
     /// backends. Unmanaged records (created manually) are never modified or deleted.
@@ -52,12 +53,30 @@ impl Reconciler {
     /// Backend failures during record fetching are logged and that backend's records
     /// are skipped, but reconciliation continues with healthy backends.
     ///
+    /// A desired record that no backend in its view can take is skipped and
+    /// marks the cycle incomplete, which suppresses deletions (delete-guard).
+    ///
+    /// Every run is counted in `reconciliation_runs` with `status` set to
+    /// `success` or `failure`.
+    ///
     /// # Errors
     ///
-    /// Returns an error if no backends are configured or if zone derivation fails
-    /// for any record.
+    /// Returns an error only if no backends are configured.
     #[tracing::instrument(skip(self, providers, backends))]
     pub(crate) async fn reconcile(
+        &self,
+        providers: &[Arc<dyn Provider>],
+        backends: &[Arc<dyn Backend>],
+    ) -> Result<()> {
+        let result = self.reconcile_inner(providers, backends).await;
+        let status = if result.is_ok() { "success" } else { "failure" };
+        self.metrics
+            .reconciliation_runs
+            .add(1, &[KeyValue::new("status", status)]);
+        result
+    }
+
+    async fn reconcile_inner(
         &self,
         providers: &[Arc<dyn Provider>],
         backends: &[Arc<dyn Backend>],
@@ -71,8 +90,13 @@ impl Reconciler {
         // 1. Collect desired records from all providers
         let collected = self.collect_desired_records(providers).await;
 
-        // 2. Enrich records with derived zones
-        let desired = Self::enrich_zones(collected.records, backends)?;
+        // 2. Route records to backends and derive their zones. A record no
+        // backend can take makes the desired state incomplete.
+        let (desired, unroutable) = Self::enrich_zones(collected.records, backends);
+        if unroutable > 0 {
+            self.metrics.reconciliation_unroutable.add(unroutable, &[]);
+        }
+        let complete = collected.complete && unroutable == 0;
 
         // 3. Get existing records from all backends
         let all_existing = self.collect_existing_records(backends).await;
@@ -81,14 +105,15 @@ impl Reconciler {
         let mut changes = Self::diff(&desired, &all_existing);
 
         // 4a. Safety guard: if any provider failed to report its full desired
-        // state, suppress deletions this cycle. A record missing from an
+        // state, or any desired record could not be routed, suppress deletions
+        // this cycle (on every backend). A record missing from an
         // incomplete desired set may simply reflect a provider error rather than
         // genuine deletion intent; deleting it would be destructive. Creates and
         // updates still proceed. Deletions resume once all providers are healthy.
-        if !collected.complete {
+        if !complete {
             let before = changes.len();
             let mut suppressed = 0_u64;
-            changes.retain(|change| {
+            changes.retain(|(_, change)| {
                 if matches!(change, Change::Delete(_)) {
                     tracing::warn!(%change, "suppressing deletion (desired state incomplete)");
                     suppressed += 1;
@@ -114,17 +139,16 @@ impl Reconciler {
 
         if changes.is_empty() {
             tracing::info!("no changes needed");
-            self.metrics.reconciliation_runs.add(1, &[]);
             return Ok(());
         }
 
-        // 5. Partition changes by backend and record metrics
-        let changes_by_backend = Self::partition_changes_by_backend(&changes, backends)?;
+        // 5. Group changes by backend and record metrics
+        let changes_by_backend = Self::partition_changes_by_backend(&changes);
         self.record_change_metrics(&changes);
 
         // 6. Log and apply changes
-        for change in &changes {
-            tracing::info!(%change, "planned change");
+        for (idx, change) in &changes {
+            tracing::info!(backend = backends[*idx].name(), %change, "planned change");
         }
 
         if self.dry_run {
@@ -134,9 +158,6 @@ impl Reconciler {
         }
 
         let elapsed = start.elapsed().as_secs_f64();
-        self.metrics
-            .reconciliation_runs
-            .add(1, &[KeyValue::new("status", "success")]);
         self.metrics.reconciliation_duration.record(elapsed, &[]);
 
         Ok(())
@@ -203,46 +224,56 @@ impl Reconciler {
         }
     }
 
-    /// Enrich records with derived zones.
+    /// Route each desired record to a backend and derive its zone.
     ///
-    /// Converts `DesiredRecord` (without zone) into `EnrichedRecord` (with required zone).
-    /// Derives the zone using longest-suffix matching against backend zone declarations.
+    /// A record that no backend in its view can take is logged and skipped
+    /// rather than failing the cycle: one bad record must not stop every other
+    /// record (ACME challenges, dynamic updates) from being published. The
+    /// caller treats any skip as incomplete desired state.
     fn enrich_zones(
         records: Vec<DesiredRecord>,
         backends: &[Arc<dyn Backend>],
-    ) -> Result<Vec<EnrichedRecord>> {
-        records
-            .into_iter()
-            .map(|record| {
-                let (zone, _backend_idx) =
-                    zone_util::derive_zone(&record.name, &record.view, backends)?;
-                Ok(EnrichedRecord {
-                    zone,
-                    name: record.name,
-                    value: record.value,
-                    ttl: record.ttl,
-                })
-            })
-            .collect()
+    ) -> (Vec<(usize, EnrichedRecord)>, u64) {
+        let mut routed = Vec::with_capacity(records.len());
+        let mut skipped = 0_u64;
+        for record in records {
+            match zone_util::derive_zone(&record.name, &record.view, backends) {
+                Ok((zone, backend_idx)) => routed.push((
+                    backend_idx,
+                    EnrichedRecord {
+                        zone,
+                        name: record.name,
+                        value: record.value,
+                        ttl: record.ttl,
+                    },
+                )),
+                Err(e) => {
+                    tracing::error!(record = %record, view = %record.view, error = %e, "skipping unroutable record");
+                    skipped += 1;
+                }
+            }
+        }
+        (routed, skipped)
     }
 
-    /// Collect existing records from all backends.
+    /// Collect existing records from all backends, each tagged with the index
+    /// of the backend it came from.
     ///
     /// Continues on backend errors to ensure one failing backend doesn't block others.
     async fn collect_existing_records(
         &self,
         backends: &[Arc<dyn Backend>],
-    ) -> Vec<crate::backend::ExistingRecord> {
+    ) -> Vec<(usize, crate::backend::ExistingRecord)> {
         let mut all_existing = Vec::new();
-        for backend in backends {
+        for (idx, backend) in backends.iter().enumerate() {
             match backend.get_records().await {
-                Ok(mut existing) => {
+                Ok(existing) => {
                     tracing::debug!(
                         backend = backend.name(),
                         count = existing.len(),
                         "fetched existing records"
                     );
-                    all_existing.append(&mut existing);
+                    all_existing.extend(existing.into_iter().map(|record| (idx, record)));
                 }
                 Err(e) => {
                     tracing::error!(
@@ -259,35 +290,18 @@ impl Reconciler {
         all_existing
     }
 
-    /// Partition changes by backend based on zone ownership.
-    fn partition_changes_by_backend<'a>(
-        changes: &'a [Change],
-        backends: &[Arc<dyn Backend>],
-    ) -> Result<HashMap<usize, Vec<&'a Change>>> {
-        let mut changes_by_backend: HashMap<usize, Vec<&Change>> = HashMap::new();
-        for change in changes {
-            let zone = match change {
-                Change::Create(r) => &r.zone,
-                Change::Update { new, .. } => &new.zone,
-                Change::Delete(er) => &er.record.zone,
-            };
-
-            let backend_idx = backends
-                .iter()
-                .position(|b| b.zones().contains(zone))
-                .ok_or_else(|| anyhow::anyhow!("no backend found for zone {zone}"))?;
-
-            changes_by_backend
-                .entry(backend_idx)
-                .or_default()
-                .push(change);
+    /// Group changes by the backend they were computed against.
+    fn partition_changes_by_backend(changes: &[(usize, Change)]) -> HashMap<usize, Vec<&Change>> {
+        let mut by_backend: HashMap<usize, Vec<&Change>> = HashMap::new();
+        for (backend_idx, change) in changes {
+            by_backend.entry(*backend_idx).or_default().push(change);
         }
-        Ok(changes_by_backend)
+        by_backend
     }
 
     /// Record per-change-type metrics.
-    fn record_change_metrics(&self, changes: &[Change]) {
-        for change in changes {
+    fn record_change_metrics(&self, changes: &[(usize, Change)]) {
+        for (_, change) in changes {
             let change_type = match change {
                 Change::Create(_) => "create",
                 Change::Update { .. } => "update",
@@ -325,28 +339,32 @@ impl Reconciler {
     /// Diff desired records against existing records, producing a list of changes.
     ///
     /// This function supports multi-value DNS records (e.g., round-robin A records,
-    /// multiple MX records) by grouping records into sets by (zone, name, type) and
-    /// performing set-based comparison.
+    /// multiple MX records) by grouping records into sets by (backend, zone, name,
+    /// type) and performing set-based comparison. The backend is part of the key,
+    /// so each change is computed against, and tagged with, a single backend.
     ///
     /// Algorithm:
-    /// 1. Group desired and existing records by (zone, name, type) key
+    /// 1. Group desired and existing records by (backend, zone, name, type) key
     /// 2. For each key, compare the multi-value record sets:
     ///    - Match records by (value, ttl)
     ///    - Create missing desired records (prefer UPDATE if managed record available)
     ///    - Delete managed existing records not in desired set
     /// 3. Handle unmanaged conflicts (warn, don't modify)
     fn diff(
-        desired: &[EnrichedRecord],
-        existing: &[crate::backend::ExistingRecord],
-    ) -> Vec<Change> {
+        desired: &[(usize, EnrichedRecord)],
+        existing: &[(usize, crate::backend::ExistingRecord)],
+    ) -> Vec<(usize, Change)> {
         use std::collections::HashSet;
 
-        type RecordKey = (String, String, String); // (zone, name, type_str)
+        // (backend, zone, name, type_str). The backend is part of a record's
+        // identity: two backends may hold the same zone in different views.
+        type RecordKey = (usize, String, String, String);
 
         // Group desired records by key → Vec<EnrichedRecord>
         let mut desired_map: HashMap<RecordKey, Vec<EnrichedRecord>> = HashMap::new();
-        for record in desired {
+        for (backend, record) in desired {
             let key = (
+                *backend,
                 record.zone.clone(),
                 record.name.clone(),
                 record.value.type_str().to_string(),
@@ -357,8 +375,9 @@ impl Reconciler {
         // Group existing records by key → Vec<ExistingRecord>
         let mut existing_map: HashMap<RecordKey, Vec<crate::backend::ExistingRecord>> =
             HashMap::new();
-        for record in existing {
+        for (backend, record) in existing {
             let key = (
+                *backend,
                 record.record.zone.clone(),
                 record.record.name.clone(),
                 record.record.value.type_str().to_string(),
@@ -420,11 +439,14 @@ impl Reconciler {
                     .find(|(idx, e)| e.managed && !matched_existing.contains(idx))
                 {
                     // Update this managed record
-                    changes.push(Change::Update {
-                        id: existing_rec.id.clone(),
-                        old: existing_rec.record.clone(),
-                        new: desired_rec.clone(),
-                    });
+                    changes.push((
+                        key.0,
+                        Change::Update {
+                            id: existing_rec.id.clone(),
+                            old: existing_rec.record.clone(),
+                            new: desired_rec.clone(),
+                        },
+                    ));
                     matched_existing.insert(idx);
                 } else if has_unmanaged_records {
                     // Unmanaged records exist for this key — be conservative, skip create
@@ -436,14 +458,14 @@ impl Reconciler {
                     );
                 } else {
                     // No managed record to update, no unmanaged conflicts — create new
-                    changes.push(Change::Create(desired_rec.clone()));
+                    changes.push((key.0, Change::Create(desired_rec.clone())));
                 }
             }
 
             // Third pass: delete unmatched managed records
             for (idx, existing_rec) in existing_set.iter().enumerate() {
                 if existing_rec.managed && !matched_existing.contains(&idx) {
-                    changes.push(Change::Delete(existing_rec.clone()));
+                    changes.push((key.0, Change::Delete(existing_rec.clone())));
                 }
             }
         }
@@ -469,6 +491,13 @@ mod tests {
             value: RecordValue::parse(rtype, value).unwrap(),
             ttl: 300,
             view: crate::zone_util::DEFAULT_VIEW.to_string(),
+        }
+    }
+
+    fn desired_in(view: &str, name: &str, rtype: &str, value: &str) -> DesiredRecord {
+        DesiredRecord {
+            view: view.to_string(),
+            ..desired(name, rtype, value)
         }
     }
 
@@ -549,6 +578,7 @@ mod tests {
         zones: Vec<String>,
         existing: Vec<ExistingRecord>,
         apply_count: Arc<Mutex<usize>>,
+        view: String,
     }
 
     impl StubBackend {
@@ -559,9 +589,15 @@ mod tests {
                     zones,
                     existing,
                     apply_count: Arc::clone(&count),
+                    view: zone_util::DEFAULT_VIEW.to_string(),
                 },
                 count,
             )
+        }
+
+        fn in_view(mut self, view: &str) -> Self {
+            self.view = view.to_string();
+            self
         }
     }
 
@@ -574,6 +610,10 @@ mod tests {
     impl Backend for StubBackend {
         fn zones(&self) -> Vec<String> {
             self.zones.clone()
+        }
+
+        fn view(&self) -> &str {
+            &self.view
         }
 
         fn get_records(
@@ -1159,5 +1199,158 @@ mod tests {
 
         // Delete suppressed because a provider failed.
         assert_eq!(*apply_count.lock().unwrap(), 0);
+    }
+
+    // ========== View / Split-Horizon Tests ==========
+
+    #[tokio::test]
+    async fn test_same_name_in_two_views_does_not_cross_talk() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![
+                desired("app.example.com", "CNAME", "public.example.net"),
+                desired_in(
+                    "internal",
+                    "app.example.com",
+                    "CNAME",
+                    "proxy.home.example.com",
+                ),
+            ],
+            fail: false,
+        });
+        // Each backend already holds exactly its own record.
+        let (public, public_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed(
+                "p1",
+                "app.example.com",
+                "CNAME",
+                "public.example.net",
+            )],
+        );
+        let (internal, internal_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed(
+                "i1",
+                "app.example.com",
+                "CNAME",
+                "proxy.home.example.com",
+            )],
+        );
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(public) as Arc<dyn Backend>,
+            Arc::new(internal.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(
+            *public_count.lock().unwrap(),
+            0,
+            "public backend must be in sync"
+        );
+        assert_eq!(
+            *internal_count.lock().unwrap(),
+            0,
+            "internal backend must be in sync"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_record_absent_from_one_view_is_not_deleted_from_the_other() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![desired("app.example.com", "A", "203.0.113.1")],
+            fail: false,
+        });
+        let (public, public_count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("p1", "app.example.com", "A", "203.0.113.1")],
+        );
+        let (internal, internal_count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(public) as Arc<dyn Backend>,
+            Arc::new(internal.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(*public_count.lock().unwrap(), 0);
+        assert_eq!(*internal_count.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_changes_go_to_the_backend_that_owns_the_view() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![desired_in("internal", "app.example.com", "A", "10.0.0.1")],
+            fail: false,
+        });
+        let (public, public_count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let (internal, internal_count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(public) as Arc<dyn Backend>,
+            Arc::new(internal.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(*public_count.lock().unwrap(), 0);
+        assert_eq!(*internal_count.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_unroutable_record_is_skipped_and_cycle_continues() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![
+                desired("www.example.com", "A", "203.0.113.1"),
+                desired_in("nonexistent", "x.example.com", "A", "203.0.113.2"),
+            ],
+            fail: false,
+        });
+        let (backend, count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(
+            *count.lock().unwrap(),
+            1,
+            "the routable record must still be created"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unroutable_record_suppresses_deletes() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "test",
+            desired: vec![desired_in(
+                "nonexistent",
+                "x.example.com",
+                "A",
+                "203.0.113.2",
+            )],
+            fail: false,
+        });
+        // A managed record that is no longer desired would normally be deleted.
+        let (backend, count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("s1", "stale.example.com", "A", "203.0.113.9")],
+        );
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        reconciler.reconcile(&[provider], backends).await.unwrap();
+
+        assert_eq!(
+            *count.lock().unwrap(),
+            0,
+            "delete-guard must hold while a record is unroutable"
+        );
     }
 }
