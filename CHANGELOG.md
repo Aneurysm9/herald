@@ -8,7 +8,9 @@
 
 - Tolerant routing: a record no backend can take is skipped, logged as `skipping unroutable record` and counted in `herald.reconciliation.unroutable`, suppressing deletions for that cycle instead of failing the whole reconciliation
 
-- `herald.reconciliation.runs` always carries a `status` label (`success` or `failure`)
+- `herald.reconciliation.runs` always carries a `status` label: `success`, `partial` (the pass completed but a provider failed or reported issues, a record was unroutable, a backend fetch failed or a change failed to apply) or `failure` (the pass aborted)
+
+- `herald.reconciliation.duration` is recorded for every pass, including passes with no changes and passes that fail
 
 ## [0.5.0] — 2026-07-21
 

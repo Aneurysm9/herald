@@ -23,6 +23,16 @@ struct DesiredCollection {
     complete: bool,
 }
 
+/// What a reconciliation pass that ran to completion achieved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunOutcome {
+    /// Every provider reported in full, every record was routed, every
+    /// backend was read and every change (if any) was applied.
+    Success,
+    /// The pass completed, but something was skipped or failed along the way.
+    Partial,
+}
+
 impl Reconciler {
     /// Creates a new reconciler with the given settings.
     ///
@@ -56,8 +66,16 @@ impl Reconciler {
     /// A desired record that no backend in its view can take is skipped and
     /// marks the cycle incomplete, which suppresses deletions (delete-guard).
     ///
-    /// Every run is counted in `reconciliation_runs` with `status` set to
-    /// `success` or `failure`.
+    /// Every run is counted once in `reconciliation_runs` with `status` set to:
+    /// - `success`: every provider reported in full, every record was routed,
+    ///   every backend was read and every change was applied (or, in dry-run,
+    ///   only logged);
+    /// - `partial`: the pass completed but a provider failed or reported
+    ///   issues, a record was unroutable, a backend could not be read, or a
+    ///   change failed to apply;
+    /// - `failure`: the pass returned an error.
+    ///
+    /// The run's duration is recorded once, whatever the status.
     ///
     /// # Errors
     ///
@@ -68,21 +86,27 @@ impl Reconciler {
         providers: &[Arc<dyn Provider>],
         backends: &[Arc<dyn Backend>],
     ) -> Result<()> {
+        let start = Instant::now();
         let result = self.reconcile_inner(providers, backends).await;
-        let status = if result.is_ok() { "success" } else { "failure" };
+        let status = match &result {
+            Ok(RunOutcome::Success) => "success",
+            Ok(RunOutcome::Partial) => "partial",
+            Err(_) => "failure",
+        };
         self.metrics
             .reconciliation_runs
             .add(1, &[KeyValue::new("status", status)]);
-        result
+        self.metrics
+            .reconciliation_duration
+            .record(start.elapsed().as_secs_f64(), &[]);
+        result.map(|_| ())
     }
 
     async fn reconcile_inner(
         &self,
         providers: &[Arc<dyn Provider>],
         backends: &[Arc<dyn Backend>],
-    ) -> Result<()> {
-        let start = Instant::now();
-
+    ) -> Result<RunOutcome> {
         if backends.is_empty() {
             anyhow::bail!("no backends configured");
         }
@@ -99,7 +123,15 @@ impl Reconciler {
         let complete = collected.complete && unroutable == 0;
 
         // 3. Get existing records from all backends
-        let all_existing = self.collect_existing_records(backends).await;
+        let (all_existing, fetch_failed) = self.collect_existing_records(backends).await;
+
+        // Anything skipped or failed so far makes the run partial, whether or
+        // not there turn out to be changes to apply.
+        let mut outcome = if complete && !fetch_failed {
+            RunOutcome::Success
+        } else {
+            RunOutcome::Partial
+        };
 
         // 4. Diff to compute changes
         let mut changes = Self::diff(&desired, &all_existing);
@@ -139,7 +171,7 @@ impl Reconciler {
 
         if changes.is_empty() {
             tracing::info!("no changes needed");
-            return Ok(());
+            return Ok(outcome);
         }
 
         // 5. Group changes by backend and record metrics
@@ -153,14 +185,11 @@ impl Reconciler {
 
         if self.dry_run {
             tracing::info!(count = changes.len(), "dry-run: changes not applied");
-        } else {
-            self.apply_changes(changes_by_backend, backends).await;
+        } else if self.apply_changes(changes_by_backend, backends).await {
+            outcome = RunOutcome::Partial;
         }
 
-        let elapsed = start.elapsed().as_secs_f64();
-        self.metrics.reconciliation_duration.record(elapsed, &[]);
-
-        Ok(())
+        Ok(outcome)
     }
 
     /// Collect desired records from all providers.
@@ -260,11 +289,13 @@ impl Reconciler {
     /// of the backend it came from.
     ///
     /// Continues on backend errors to ensure one failing backend doesn't block others.
+    /// The returned flag is `true` if any backend's fetch failed.
     async fn collect_existing_records(
         &self,
         backends: &[Arc<dyn Backend>],
-    ) -> Vec<(usize, crate::backend::ExistingRecord)> {
+    ) -> (Vec<(usize, crate::backend::ExistingRecord)>, bool) {
         let mut all_existing = Vec::new();
+        let mut fetch_failed = false;
         for (idx, backend) in backends.iter().enumerate() {
             match backend.get_records().await {
                 Ok(existing) => {
@@ -276,6 +307,7 @@ impl Reconciler {
                     all_existing.extend(existing.into_iter().map(|record| (idx, record)));
                 }
                 Err(e) => {
+                    fetch_failed = true;
                     tracing::error!(
                         backend = backend.name(),
                         error = %e,
@@ -287,7 +319,7 @@ impl Reconciler {
                 }
             }
         }
-        all_existing
+        (all_existing, fetch_failed)
     }
 
     /// Group changes by the backend they were computed against.
@@ -314,11 +346,15 @@ impl Reconciler {
     }
 
     /// Apply changes to backends.
+    ///
+    /// A failed change is logged and the rest (on this and every other
+    /// backend) are still attempted. Returns `true` if any change failed.
     async fn apply_changes(
         &self,
         changes_by_backend: HashMap<usize, Vec<&Change>>,
         backends: &[Arc<dyn Backend>],
-    ) {
+    ) -> bool {
+        let mut apply_failed = false;
         for (backend_idx, backend_changes) in changes_by_backend {
             let backend = &backends[backend_idx];
             tracing::info!(
@@ -329,11 +365,13 @@ impl Reconciler {
 
             for change in backend_changes {
                 if let Err(e) = backend.apply_change(change).await {
+                    apply_failed = true;
                     tracing::error!(%change, error = %e, "failed to apply change");
                 }
             }
         }
         tracing::info!("changes applied");
+        apply_failed
     }
 
     /// Diff desired records against existing records, producing a list of changes.
@@ -579,6 +617,8 @@ mod tests {
         existing: Vec<ExistingRecord>,
         apply_count: Arc<Mutex<usize>>,
         view: String,
+        fail_fetch: bool,
+        fail_apply: bool,
     }
 
     impl StubBackend {
@@ -590,6 +630,8 @@ mod tests {
                     existing,
                     apply_count: Arc::clone(&count),
                     view: zone_util::DEFAULT_VIEW.to_string(),
+                    fail_fetch: false,
+                    fail_apply: false,
                 },
                 count,
             )
@@ -597,6 +639,18 @@ mod tests {
 
         fn in_view(mut self, view: &str) -> Self {
             self.view = view.to_string();
+            self
+        }
+
+        /// Make `get_records` fail.
+        fn failing_fetch(mut self) -> Self {
+            self.fail_fetch = true;
+            self
+        }
+
+        /// Make every `apply_change` fail (attempts are still counted).
+        fn failing_apply(mut self) -> Self {
+            self.fail_apply = true;
             self
         }
     }
@@ -620,7 +674,13 @@ mod tests {
             &self,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<ExistingRecord>>> + Send + '_>> {
             let existing = self.existing.clone();
-            Box::pin(async move { Ok(existing) })
+            let fail = self.fail_fetch;
+            Box::pin(async move {
+                if fail {
+                    anyhow::bail!("stub backend fetch error");
+                }
+                Ok(existing)
+            })
         }
 
         fn apply_change<'a>(
@@ -629,6 +689,9 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
             Box::pin(async move {
                 *self.apply_count.lock().unwrap() += 1;
+                if self.fail_apply {
+                    anyhow::bail!("stub backend apply error");
+                }
                 Ok(())
             })
         }
@@ -1447,5 +1510,164 @@ mod tests {
 
         assert_eq!(*public_count.lock().unwrap(), 0);
         assert_eq!(*internal_count.lock().unwrap(), 0);
+    }
+
+    fn stub_provider(desired: Vec<DesiredRecord>) -> Arc<dyn Provider> {
+        Arc::new(StubProvider {
+            label: "test",
+            desired,
+            fail: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn test_outcome_success_when_in_sync() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider = stub_provider(vec![desired("www.example.com", "A", "1.2.3.4")]);
+        let (backend, count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("1", "www.example.com", "A", "1.2.3.4")],
+        );
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        let outcome = reconciler
+            .reconcile_inner(&[provider], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Success);
+        assert_eq!(*count.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_outcome_success_when_changes_apply_cleanly() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider = stub_provider(vec![desired("www.example.com", "A", "1.2.3.4")]);
+        let (backend, count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        let outcome = reconciler
+            .reconcile_inner(&[provider], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Success);
+        assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_outcome_partial_when_provider_fails() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let failing: Arc<dyn Provider> = Arc::new(StubProvider {
+            label: "failing",
+            desired: vec![],
+            fail: true,
+        });
+        let healthy = stub_provider(vec![desired("www.example.com", "A", "1.2.3.4")]);
+        let (backend, count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        let outcome = reconciler
+            .reconcile_inner(&[failing, healthy], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Partial);
+        assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_outcome_partial_when_record_is_unroutable() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        // In sync apart from the unroutable record: the no-changes path must
+        // still report Partial.
+        let provider = stub_provider(vec![
+            desired("www.example.com", "A", "1.2.3.4"),
+            desired_in("nonexistent", "x.example.com", "A", "203.0.113.2"),
+        ]);
+        let (backend, count) = StubBackend::new(
+            vec!["example.com".to_string()],
+            vec![managed("1", "www.example.com", "A", "1.2.3.4")],
+        );
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        let outcome = reconciler
+            .reconcile_inner(&[provider], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Partial);
+        assert_eq!(*count.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_outcome_partial_when_backend_fetch_fails() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider = stub_provider(vec![
+            desired("www.example.com", "A", "1.2.3.4"),
+            desired_in("internal", "www.example.com", "A", "10.0.0.1"),
+        ]);
+        let (broken, _) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let (healthy, healthy_count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(broken.failing_fetch()) as Arc<dyn Backend>,
+            Arc::new(healthy.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        let outcome = reconciler
+            .reconcile_inner(&[provider], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Partial);
+        assert_eq!(
+            *healthy_count.lock().unwrap(),
+            1,
+            "a failing backend must not stop the healthy one"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_outcome_partial_when_apply_fails() {
+        let reconciler = Reconciler::new(false, Metrics::noop());
+        let provider = stub_provider(vec![
+            desired("www.example.com", "A", "1.2.3.4"),
+            desired_in("internal", "www.example.com", "A", "10.0.0.1"),
+        ]);
+        let (broken, broken_count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let (healthy, healthy_count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[
+            Arc::new(broken.failing_apply()) as Arc<dyn Backend>,
+            Arc::new(healthy.in_view("internal")) as Arc<dyn Backend>,
+        ];
+
+        let outcome = reconciler
+            .reconcile_inner(&[provider], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Partial);
+        assert_eq!(*broken_count.lock().unwrap(), 1);
+        assert_eq!(
+            *healthy_count.lock().unwrap(),
+            1,
+            "a failing backend must not stop the healthy one"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_outcome_success_on_clean_dry_run() {
+        let reconciler = Reconciler::new(true, Metrics::noop());
+        let provider = stub_provider(vec![desired("www.example.com", "A", "1.2.3.4")]);
+        let (backend, count) = StubBackend::new(vec!["example.com".to_string()], vec![]);
+        let backends: &[Arc<dyn Backend>] = &[Arc::new(backend) as Arc<dyn Backend>];
+
+        let outcome = reconciler
+            .reconcile_inner(&[provider], backends)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RunOutcome::Success);
+        assert_eq!(*count.lock().unwrap(), 0);
     }
 }
