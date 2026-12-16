@@ -428,6 +428,13 @@ pub(crate) enum ConfigError {
 
     #[error("static record '{record}' is in view '{view}', which is not declared by any backend")]
     StaticViewUndeclared { record: String, view: String },
+
+    #[error("backend name '{name}' is used by both {first} and {second}")]
+    DuplicateBackendName {
+        name: String,
+        first: String,
+        second: String,
+    },
 }
 
 /// Whether `view` is acceptable as a view name: non-empty, with no leading
@@ -501,6 +508,7 @@ impl Config {
         let mut errors = ConfigErrors::default();
         let backend_zones = self.backends.validate(&mut errors);
         let declared_views = self.backends.validate_views(&mut errors);
+        self.backends.validate_names(&mut errors);
         self.providers
             .validate(&backend_zones, &declared_views, &mut errors);
         if let Some(ref dns) = self.dns_server {
@@ -670,6 +678,44 @@ impl BackendsConfig {
             .enumerate()
             .map(|(i, b)| (describe(&b.name, "rfc2136", i), b.view.as_deref()));
         cloudflare.chain(technitium).chain(rfc2136).collect()
+    }
+
+    /// Reject an explicit `name` shared by two backends, of any kinds.
+    ///
+    /// The name identifies a backend in logs and keys the rfc2136 state
+    /// database. Backends without an explicit name get index-based default
+    /// names and are not checked.
+    fn validate_names(&self, errors: &mut ConfigErrors) {
+        let cloudflare = self
+            .cloudflare
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (format!("cloudflare[{i}]"), b.name.as_ref()));
+        let technitium = self
+            .technitium
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (format!("technitium[{i}]"), b.name.as_ref()));
+        let rfc2136 = self
+            .rfc2136
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (format!("rfc2136[{i}]"), b.name.as_ref()));
+
+        // explicit name → position of the first backend using it
+        let mut seen: HashMap<&String, String> = HashMap::new();
+        for (position, name) in cloudflare.chain(technitium).chain(rfc2136) {
+            let Some(name) = name else { continue };
+            if let Some(first) = seen.get(name) {
+                errors.push(ConfigError::DuplicateBackendName {
+                    name: name.clone(),
+                    first: first.clone(),
+                    second: position,
+                });
+            } else {
+                seen.insert(name, position);
+            }
+        }
     }
 
     /// Validate every backend's view name and return the set of views the
@@ -1327,6 +1373,44 @@ backends:
     }
 
     #[test]
+    fn test_duplicate_backend_names_are_rejected() {
+        // Same explicit name on backends of two different kinds, in
+        // different views (so the zones themselves do not collide).
+        let yaml = TWO_VIEWS
+            .replace(
+                "    - zones: [example.com]\n      token_file",
+                "    - name: edge\n      zones: [example.com]\n      token_file",
+            )
+            .replace(
+                "    - zones: [example.com]\n      view: internal",
+                "    - name: edge\n      zones: [example.com]\n      view: internal",
+            );
+        let errors = parse_yaml_owned(&yaml).validate().unwrap_err();
+        let err = errors.to_string();
+        assert_eq!(errors.len(), 1, "got: {err}");
+        assert!(err.contains("backend name 'edge'"), "got: {err}");
+        assert!(err.contains("cloudflare[0]"), "got: {err}");
+        assert!(err.contains("technitium[0]"), "got: {err}");
+    }
+
+    #[test]
+    fn test_unnamed_backends_of_the_same_kind_are_accepted() {
+        let yaml = "
+tls: { cert_file: c, key_file: k }
+backends:
+  rfc2136:
+    - zones: [example.com]
+      primary_nameserver: ns1.example.com
+    - zones: [example.com]
+      view: internal
+      primary_nameserver: ns2.example.com
+";
+        let config = parse_yaml_owned(yaml);
+        assert!(config.backends.rfc2136.iter().all(|b| b.name.is_none()));
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn test_validate_dynamic_reports_all_unknown_zones_per_client() {
         // A single dynamic client references three zones, none of which
         // exist in any backend. Today's bail-on-first behavior would
@@ -1655,6 +1739,11 @@ backends:
             ConfigError::StaticViewUndeclared {
                 record: "www.example.com A".to_string(),
                 view: "internal".to_string(),
+            },
+            ConfigError::DuplicateBackendName {
+                name: "edge".to_string(),
+                first: "cloudflare[0]".to_string(),
+                second: "technitium[0]".to_string(),
             },
         ];
         for case in cases {
