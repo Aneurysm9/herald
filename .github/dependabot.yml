@@ -27,10 +27,20 @@ updates:
           - "block-buffer"
           - "subtle"
       # Everything else: batch routine minor/patch bumps into one PR.
+      #
+      # The wildcard lockstep families must be excluded explicitly. Dependabot
+      # assigns a dependency to its "most specific" group and ranks this
+      # catch-all above a wildcard pattern, which empties the `opentelemetry`
+      # and `hickory` groups; updates this group's update-types reject then
+      # fall through to one PR per crate. (`rustcrypto` lists exact names,
+      # which already outrank the catch-all.)
       cargo-minor-patch:
         update-types:
           - "minor"
           - "patch"
+        exclude-patterns:
+          - "opentelemetry*"
+          - "hickory-*"
       # Security updates get their own group definitions (applies-to
       # defaults to version-updates only).
       opentelemetry-security:
