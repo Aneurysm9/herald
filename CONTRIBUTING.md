@@ -50,6 +50,12 @@ Herald is a deployed binary, not a published library: its MSRV is a statement ab
 
 Because `Cargo.toml` uses edition 2024, Cargo's resolver is MSRV-aware: `cargo update` will prefer dependency versions compatible with `rust-version`. Note that Dependabot's major-version bump PRs are *not* MSRV-aware — a dependency PR failing only the `msrv` CI job is the signal that it needs an MSRV decision, not a code fix.
 
+### Lint toolchain
+
+The CI `Format` and `Clippy` jobs pin an explicit Rust version in `.github/workflows/ci.yml` rather than tracking `stable`. With `clippy::pedantic` and `-D warnings`, each new stable release can add lints (or change rustfmt output) and fail PRs that did not touch the affected code. Bump both jobs together in a dedicated change that also fixes any new lints. The `Test (stable)` and `Test (nightly)` jobs deliberately keep floating to give early warning of compiler breakage.
+
+The pinned lint toolchain may be newer than the Nix flake's, so a lint can fail in CI while passing in the dev shell; run `nix flake update` to bring the dev shell level with it.
+
 ## Code Style
 
 Herald enforces strict code quality standards via `clippy::pedantic` and rustfmt.
