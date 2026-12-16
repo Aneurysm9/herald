@@ -3,7 +3,7 @@
 [![CI](https://github.com/Aneurysm9/herald/actions/workflows/ci.yml/badge.svg)](https://github.com/Aneurysm9/herald/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aneurysm9/herald)](https://github.com/Aneurysm9/herald/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![MSRV](https://img.shields.io/badge/MSRV-1.95-orange.svg)](Cargo.toml)
+[![MSRV](https://img.shields.io/badge/MSRV-1.98-orange.svg)](Cargo.toml)
 
 **DNS control plane for multi-provider record management**
 
@@ -195,7 +195,7 @@ nix build .#heraldStatic
 nix build
 ```
 
-Building outside the Nix dev shell requires Rust ≥ the `rust-version` in `Cargo.toml` (currently 1.95). See [CONTRIBUTING.md](CONTRIBUTING.md#minimum-supported-rust-version-msrv) for the MSRV policy.
+Building outside the Nix dev shell requires Rust ≥ the `rust-version` in `Cargo.toml` (currently 1.98). See [CONTRIBUTING.md](CONTRIBUTING.md#minimum-supported-rust-version-msrv) for the MSRV policy.
 
 ## Testing
 
